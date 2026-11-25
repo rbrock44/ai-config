@@ -12,6 +12,7 @@
   - [Claude Code](#claude-code)
   - [Copilot](#copilot)
   - [Shared](#shared)
+  - [Prompt Queue](#prompt-queue)
 - [Technologies](#technologies)
 - [Getting Started (Local Setup)](#getting-started-local-setup)
   - [setup.sh](#setupsh)
@@ -100,11 +101,40 @@ Tool-agnostic prompt material, `CLAUDE.md` templates and prompt snippets that ge
 
 ---
 
+### Prompt Queue
+
+Queue prompts while out of tokens, work them once tokens are back. Tool-agnostic — anything
+that can read files can work the queue.
+
+* `prompt-queue/queue-prompt.ps1`
+  * Walks through: attach a repo (`none` or any git repo in the workspace, type to filter) →
+    permissions (`allow-all` default, `ask`, `read-only`) → prompt (blank line to finish) → confirm
+  * Always works from `C:\workspace`; override with `-Workspace <path>`
+  * Writes one markdown file per prompt to `C:\workspace\.prompt-queue\pending\`
+* `prompt-queue/agent-instructions.md`
+  * How an agent works the queue: oldest first, append a result, move to `done/` or `failed/`.
+    Copied to `.prompt-queue\README.md` on every run, so edit it here
+
+Setup is one alias, `later`, already in the `scripts` repo's PowerShell profile and `.bashrc`:
+
+```powershell
+function Invoke-QueuePrompt { & "C:\workspace\ai-config\prompt-queue\queue-prompt.ps1" @args }
+Set-Alias later Invoke-QueuePrompt
+```
+
+When tokens are back, tell Claude or Copilot: `work the queue in C:\workspace\.prompt-queue`.
+
+`permissions` is an instruction the agent reads, not enforcement — it cannot lift or tighten
+the permissions the agent session itself was started with.
+
+---
+
 ## Technologies
 
 - Claude Code
 - Markdown
 - Javascript
+- PowerShell
 
 ---
 

@@ -13,6 +13,9 @@ deploy; everything here is config and markdown that gets copied to a target loca
 - `claude/settings.json`, `claude/statusline-command.js` — copied to `~/.claude/`
 - `claude/{skills,agents,commands,hooks}/` — custom Claude Code extensions, empty for now
 - `shared/` — tool-agnostic prompt material copied into individual project repos
+- `prompt-queue/` — `queue-prompt.ps1` queues prompts to work later; `agent-instructions.md`
+  is copied into the queue folder and tells any agent how to work it. Run via the `later`
+  alias defined in the `scripts` repo's shell profiles
 
 ## Conventions
 
