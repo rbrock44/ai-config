@@ -17,7 +17,7 @@ $PendingDir = Join-Path $QueueDir 'pending'
 $AgentInstructions = Join-Path $PSScriptRoot 'agent-instructions.md'
 
 function Initialize-Queue {
-    foreach ($dir in @($QueueDir, $PendingDir, (Join-Path $QueueDir 'done'), (Join-Path $QueueDir 'failed'))) {
+    foreach ($dir in @($QueueDir, $PendingDir, (Join-Path $QueueDir 'working'), (Join-Path $QueueDir 'done'), (Join-Path $QueueDir 'failed'))) {
         if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }
     }
     # Always refresh, so edits to agent-instructions.md in the repo reach the queue.

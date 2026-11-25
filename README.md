@@ -74,7 +74,9 @@ Target: `~/.claude/` (`C:\Users\<user>\.claude` on Windows)
 * `commands/`
   * Custom slash commands, one markdown file per command. Empty for now
 * `hooks/`
-  * Scripts fired on tool events. Wired up through `settings.json`, not by dropping files here. Empty for now
+  * Scripts fired on tool events. Wired up through `settings.json`, not by dropping files here
+  * `wmux-md.js` — refreshes an open wmux markdown view after an Edit/Write
+  * `prompt-queue.js` — `Stop` hook that points an idle session at the [Prompt Queue](#prompt-queue)
 
 Credentials (`.credentials.json`), history, caches, session state, and telemetry are deliberately **not** captured, see `.gitignore`.
 
@@ -122,7 +124,17 @@ function Invoke-QueuePrompt { & "C:\workspace\ai-config\prompt-queue\queue-promp
 Set-Alias later Invoke-QueuePrompt
 ```
 
-When tokens are back, tell Claude or Copilot: `work the queue in C:\workspace\.prompt-queue`.
+**Claude picks it up on its own.** `claude/hooks/prompt-queue.js` runs as a `Stop` hook — every
+time a session ends a turn with prompts pending, it tells Claude to work the queue. That covers a
+wmux-resumed session too: once tokens are back and its own work is finished, it moves on to the queue.
+
+* Unfinished work in the session, or waiting on you for an answer → Claude stops anyway; the
+  queue is offered again at the next turn end
+* One session works the queue at a time (`.prompt-queue\.worker.json`, stale after 30 min).
+  Each prompt is claimed by moving it to `working/`
+* `PROMPT_QUEUE_DIR` overrides the queue location
+
+**Copilot has no hooks** — tell it: `work the queue in C:\workspace\.prompt-queue`.
 
 `permissions` is an instruction the agent reads, not enforcement — it cannot lift or tighten
 the permissions the agent session itself was started with.
