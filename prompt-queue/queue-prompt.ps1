@@ -594,6 +594,37 @@ function Show-Job {
     0
 }
 
+# Live view of `later list`, redrawn every few seconds in the alternate screen. q or Esc quits.
+function Watch-JobList {
+    param([string]$QueueDir, [switch]$All, [int]$Seconds = 2)
+    if ([Console]::IsInputRedirected) { throw 'later watch needs an interactive terminal' }
+    $ctrlC = [Console]::TreatControlCAsInput
+    [Console]::Write("$Esc[?1049h$Esc[?25l")
+    [Console]::TreatControlCAsInput = $true
+    try {
+        while ($true) {
+            [Console]::Write("$Esc[H$Esc[J")
+            Write-Host "later watch  -  $(Get-Date -Format 'HH:mm:ss')  -  every ${Seconds}s  -  q / Esc to quit" -ForegroundColor Magenta
+            Write-Host ''
+            [void](Show-JobList -QueueDir $QueueDir -All:$All)
+            $until = (Get-Date).AddSeconds($Seconds)
+            while ((Get-Date) -lt $until) {
+                if ([Console]::KeyAvailable) {
+                    $key = [Console]::ReadKey($true)
+                    $ctrlCPressed = $key.Key -eq 'C' -and ($key.Modifiers -band [ConsoleModifiers]::Control)
+                    if ($key.Key -in 'Q', 'Escape' -or $ctrlCPressed) { return 0 }
+                    break   # any other key refreshes now
+                }
+                Start-Sleep -Milliseconds 100
+            }
+        }
+    }
+    finally {
+        [Console]::TreatControlCAsInput = $ctrlC
+        [Console]::Write("$Esc[?25h$Esc[?1049l")
+    }
+}
+
 function Show-LaterHelp {
     @'
 later                       queue a prompt (interactive walkthrough)
@@ -601,6 +632,7 @@ later new -Prompt "..." [-Repo <name>] [-Permissions allow-all|ask|read-only]
                             queue without the walkthrough. -Repo: none (default), name, or part of one
 later edit <id> [-Prompt "..."]   change a pending job's prompt; no -Prompt opens it in $env:EDITOR
 later list [-All]           jobs with status, age, worker. -All includes old finished ones
+later watch [-All]          live list, refreshed every 2s. q or Esc quits, any other key refreshes
 later show <id>             details, prompt, history, result, and the tail of its output
 later log <id> [-Follow]    full output of a headless run. -Follow streams it while running
 later resume <id>           open the job's Claude session to see or continue the conversation
@@ -680,6 +712,7 @@ function Invoke-LaterCommand {
 
     switch ($Command) {
         { $_ -in 'list', 'ls' } { return Show-JobList -QueueDir $QueueDir -All:$All }
+        'watch' { return Watch-JobList -QueueDir $QueueDir -All:$All }
         'show' { return Show-Job $job }
         'log' {
             $log = $job.Meta['log']

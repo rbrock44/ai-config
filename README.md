@@ -152,6 +152,7 @@ later new -Prompt "..." [-Repo <name>] [-Permissions allow-all|ask|read-only]
                             # queue in one line. -Repo: none (default), a name, or a unique part of one
 later edit <id> [-Prompt "..."]   # change a pending prompt; no -Prompt opens $env:EDITOR (else VS Code, else Notepad)
 later list [-All]           # status, age, worker, prompt. -All includes finished jobs older than 3 days
+later watch [-All]          # live list, refreshed every 2s - q / Esc quits. Handy in a side pane
 later show <id>             # details, prompt, history, result, tail of the output
 later log <id> [-Follow]    # full output of a headless run; -Follow streams it while it runs
 later resume <id>           # open the job's Claude session to read or continue the conversation
