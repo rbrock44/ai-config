@@ -143,6 +143,44 @@ wmux-resumed session too: once tokens are back and its own work is finished, it 
   Each prompt is claimed by moving it to `working/`
 * `PROMPT_QUEUE_DIR` overrides the queue location
 
+**The hook needs an open session.** If nothing is running when tokens come back, nothing ends a
+turn and the queue sits. The scheduled runner covers that gap.
+
+<a id="queue-runner"></a>
+**Scheduled runner** — `prompt-queue/run-queue.ps1`, dev PCs only:
+
+* Runs every 30 minutes as the Windows scheduled task `prompt-queue-runner` (current user, only
+  while logged on, catches up after sleep)
+* Nothing waiting → exits at once, no Claude call, no tokens
+* Prompts waiting and no other worker (fresh `.worker.json`, or a file in `working/` touched in
+  the last 30 min) → starts `claude -p` in `C:\workspace` with `--permission-mode auto` to work
+  the queue
+* Still out of tokens → Claude exits with a limit error, files stay in `pending/`, the next run
+  tries again
+* Headless can't ask, so `ask` prompts are left in `pending/` for an interactive session, and
+  prompts that need an answer midway go to `failed/` with the question in `## Result`
+* Never commits or pushes. Commits wait for you
+* Everything is logged to `C:\workspace\.prompt-queue\runner.log`
+
+Setup:
+
+* **New dev PC** — automatic. `scripts/Setup-NewPC.ps1` schedules it when DevTools and AI hooks
+  are on (the default), once Claude Code and PowerShell 7 are installed. If either was missing,
+  install it and re-run the setup script
+* **Home, media, or business PC** — not wanted. Run setup with `-IncludeDevTools:$false` (or
+  just `-IncludeQueueRunner:$false`) and it is left out
+* **By hand**:
+
+```powershell
+pwsh C:\workspace\ai-config\prompt-queue\run-queue.ps1 -Install     # schedule every 30 min
+pwsh C:\workspace\ai-config\prompt-queue\run-queue.ps1              # run once now
+pwsh C:\workspace\ai-config\prompt-queue\run-queue.ps1 -Uninstall   # remove the schedule
+Get-ScheduledTaskInfo prompt-queue-runner                            # last/next run
+```
+
+`-Install` also takes `-EveryMinutes <n>`, `-Workspace <path>`, and `-PermissionMode <mode>`
+(any `claude --permission-mode` value; `auto` is the default). Re-run `-Install` to change them.
+
 **Copilot has no hooks** — tell it: `work the queue in C:\workspace\.prompt-queue`.
 
 `permissions` is an instruction the agent reads, not enforcement — it cannot lift or tighten
