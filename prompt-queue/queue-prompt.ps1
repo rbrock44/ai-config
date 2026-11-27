@@ -26,6 +26,10 @@ param(
     # list / log
     [switch]$All,
     [switch]$Follow,
+    # new / edit without the walkthrough
+    [string]$Repo,
+    [string]$Prompt,
+    [string]$Permissions,
     # answer text (and anything else positional)
     [Parameter(Position = 2, ValueFromRemainingArguments)][string[]]$Rest
 )
@@ -655,6 +659,9 @@ function Show-Job {
 function Show-LaterHelp {
     @'
 later                       queue a prompt (interactive walkthrough)
+later new -Prompt "..." [-Repo <name>] [-Permissions allow-all|ask|read-only]
+                            queue without the walkthrough. -Repo: none (default), name, or part of one
+later edit <id> [-Prompt "..."]   change a pending job's prompt; no -Prompt opens it in $env:EDITOR
 later list [-All]           jobs with status, age, worker. -All includes old finished ones
 later show <id>             details, prompt, history, result, and the tail of its output
 later log <id> [-Follow]    full output of a headless run. -Follow streams it while running
@@ -673,10 +680,63 @@ later finish <id> -Status done|failed|needs-input -Result "summary"
     0
 }
 
-function Invoke-LaterCommand {
-    param([string]$Command, [string]$Id, [string]$QueueDir)
+# Queues a job straight from parameters. Repo is 'none', an exact folder name, or a unique part of one.
+function New-JobFromArgs {
+    param([string]$QueueDir, [string]$SettingsPath, [string]$RepoArg, [string]$PromptText, [string]$PermissionArg)
+    $config    = (Read-LaterSettings -Path $SettingsPath).Settings
+    $workspace = Split-Path $QueueDir -Parent
+    if (-not $PromptText.Trim()) { throw 'later new needs -Prompt "..."' }
 
-    $needsId = 'show', 'log', 'resume', 'retry', 'cancel', 'start', 'finish', 'answer'
+    $perm = if ($PermissionArg) { $PermissionArg } else { $config.defaultPermissions }
+    if ($perm -notin $PermissionChoices) { throw "-Permissions must be one of: $($PermissionChoices -join ', ')" }
+
+    if (-not $RepoArg -or $RepoArg -eq 'none') {
+        $repoName = 'none'; $repoPath = $workspace
+    } else {
+        $names = Get-RepoNames -Workspace $workspace -Include $config.include -Exclude $config.exclude -RequireGit $config.requireGit
+        $hit = @($names | Where-Object { $_ -eq $RepoArg })
+        if ($hit.Count -ne 1) { $hit = @($names | Where-Object { $_ -like "*$RepoArg*" }) }
+        if ($hit.Count -eq 0) { throw "No repo matches '$RepoArg' in $workspace" }
+        if ($hit.Count -gt 1) { throw "'$RepoArg' matches several repos: $($hit -join ', ')" }
+        $repoName = $hit[0]; $repoPath = Join-Path $workspace $repoName
+    }
+
+    $job = New-Job -QueueDir $QueueDir -Repo $repoName -Path $repoPath -Permissions $perm -Prompt $PromptText
+    if ($repoName -ne 'none') { Add-RecentRepo -Path (Join-Path $QueueDir '.recent-repos.json') -Name $repoName }
+    Update-QueueReadme $QueueDir
+    Write-Host "Queued: $($job.Id)  ($repoName, $perm)" -ForegroundColor Green
+    0
+}
+
+# Replaces a pending job's prompt: from -Prompt, or by opening the file in an editor.
+function Edit-JobPrompt {
+    param([hashtable]$Job, [string]$PromptText)
+    if ($Job.Meta['status'] -ne 'pending') { throw "$($Job.Id) is $($Job.Meta['status']) - only pending jobs can be edited" }
+
+    if ($PromptText) {
+        $sections = Split-JobBody $Job.Body
+        $sections['Prompt'] = $PromptText.Trim()
+        $Job.Body = Join-JobBody $sections
+    } else {
+        $editor = if ($env:EDITOR) { $env:EDITOR } elseif (Get-Command code -ErrorAction SilentlyContinue) { 'code --wait' } else { 'notepad' }
+        $exe, $editorArgs = $editor -split ' ', 2
+        $argList = @($editorArgs | Where-Object { $_ }) + "`"$($Job.Path)`""
+        Start-Process -FilePath $exe -ArgumentList $argList -Wait -NoNewWindow
+        $reread = Read-Job $Job.Path
+        if (-not $reread.Meta['status']) { throw "Frontmatter in $($Job.Path) no longer parses - fix it by hand" }
+        $Job.Meta = $reread.Meta
+        $Job.Body = $reread.Body
+    }
+    Add-JobEvent -Job $Job -Text 'prompt edited'
+    Save-Job $Job
+    Write-Host "Updated $($Job.Id)" -ForegroundColor Green
+    0
+}
+
+function Invoke-LaterCommand {
+    param([string]$Command, [string]$Id, [string]$QueueDir, [string]$SettingsPath)
+
+    $needsId = 'show', 'log', 'resume', 'retry', 'cancel', 'start', 'finish', 'answer', 'edit'
     if ($Command -in $needsId -and -not $Id) { throw "later $Command needs a job id. Try: later list" }
     $job = if ($Command -in $needsId) { Find-Job $QueueDir $Id } else { $null }
 
@@ -742,6 +802,8 @@ function Invoke-LaterCommand {
             [void](Set-JobStatus -Job $job -Status $Status -Fields @{ finished = $finished; pid = '' })
             return 0
         }
+        'new'  { return New-JobFromArgs -QueueDir $QueueDir -SettingsPath $SettingsPath -RepoArg $Repo -PromptText $Prompt -PermissionArg $Permissions }
+        'edit' { return Edit-JobPrompt -Job $job -PromptText $Prompt }
         'answer' {
             $text = if ($Result) { $Result } else { $Rest -join ' ' }
             if (-not $text) { throw "later answer needs the answer text: later answer $($job.Id) `"...`"" }
@@ -756,9 +818,9 @@ function Invoke-LaterCommand {
 
 if ($MyInvocation.InvocationName -ne '.') {
     $settingsPath = if ($Settings) { $Settings } else { $DefaultSettingsPath }
-    if (-not $Command -or $Command -eq 'new') {
+    if (-not $Command -or ($Command -eq 'new' -and -not $Prompt)) {
         exit (Invoke-Later -Workspace $Workspace -SettingsPath $settingsPath)
     }
     $queueDir = Resolve-QueueDir -Workspace $Workspace -SettingsPath $settingsPath
-    exit (Invoke-LaterCommand -Command $Command -Id $Id -QueueDir $queueDir)
+    exit (Invoke-LaterCommand -Command $Command -Id $Id -QueueDir $queueDir -SettingsPath $settingsPath)
 }
