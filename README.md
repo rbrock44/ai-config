@@ -238,6 +238,15 @@ Get-ScheduledTaskInfo prompt-queue-runner                            # last/next
 `-Install` also takes `-EveryMinutes <n>`, `-Workspace <path>`, and `-PermissionMode <mode>`
 (any `claude --permission-mode` value; `auto` is the default). Re-run `-Install` to change them.
 
+**Tests** — Pester 5 specs in `prompt-queue/tests/` cover the job library (file format, claiming,
+answers, limits, usage, reaper, settings) and the `later` commands. CI runs them on every push and
+PR to `master` (`.github/workflows/test.yml`). Locally:
+
+```powershell
+Install-Module Pester -MinimumVersion 5.5 -Scope CurrentUser   # once; Windows ships 3.4
+Invoke-Pester prompt-queue/tests
+```
+
 **Copilot has no hooks** — tell it: `work the queue in C:\workspace\.prompt-queue`.
 
 `permissions` is an instruction the agent reads, not enforcement — it cannot lift or tighten
