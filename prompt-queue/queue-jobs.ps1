@@ -381,7 +381,10 @@ function Get-DefaultSettings {
         requireGit         = $true
         showNone           = $true
         recentCount        = 3
+        defaultRepo        = ''
+        skipRepo           = $false
         defaultPermissions = 'allow-all'
+        skipPermissions    = $false
         maxListRows        = 0
         maxAttempts        = 3
         staleHours         = 4
@@ -419,7 +422,7 @@ function Read-LaterSettings {
             { $_ -in 'include', 'exclude' } {
                 $settings[$key] = @($value | Where-Object { $_ } | ForEach-Object { [string]$_ })
             }
-            { $_ -in 'requireGit', 'showNone' } {
+            { $_ -in 'requireGit', 'showNone', 'skipRepo', 'skipPermissions' } {
                 if ($value -isnot [bool]) { throw "Setting '$key' must be true or false" }
                 $settings[$key] = $value
             }
@@ -441,11 +444,23 @@ function Read-LaterSettings {
                 }
                 $settings[$key] = $value
             }
+            'defaultRepo' {
+                if ($null -ne $value -and $value -isnot [string]) { throw "Setting 'defaultRepo' must be a repo folder name or 'none'" }
+                $settings[$key] = ([string]$value).Trim()
+            }
             'workspace' {
                 if (-not $value) { throw "Setting 'workspace' cannot be empty" }
                 $settings[$key] = [Environment]::ExpandEnvironmentVariables([string]$value)
             }
         }
+    }
+
+    # Skipping a step means its default is used, so the default has to be there.
+    if ($settings.skipRepo -and -not $settings.defaultRepo) {
+        throw "Setting 'skipRepo' is true, so 'defaultRepo' needs a value: a repo folder name or 'none'"
+    }
+    if ($settings.skipPermissions -and -not $settings.defaultPermissions) {
+        throw "Setting 'skipPermissions' is true, so 'defaultPermissions' needs a value: $($PermissionChoices -join ', ')"
     }
 
     return @{ Settings = $settings; Warnings = @($warnings) }

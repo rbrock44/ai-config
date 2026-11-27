@@ -6,7 +6,10 @@
   "requireGit": true,
   "showNone": true,
   "recentCount": 3,
+  "defaultRepo": "",
+  "skipRepo": false,
   "defaultPermissions": "allow-all",
+  "skipPermissions": false,
   "maxListRows": 0,
   "maxAttempts": 3,
   "staleHours": 4

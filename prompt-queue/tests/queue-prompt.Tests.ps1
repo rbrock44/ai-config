@@ -88,6 +88,24 @@ Describe 'Repos and recents' {
     }
 }
 
+Describe 'Step defaults and skipping' {
+    It 'walks forward over skipped steps' {
+        Get-NextStep -Step -1 -Direction 1 -Skip @{ 0 = $true; 1 = $true } | Should -Be 2
+        Get-NextStep -Step 0 -Direction 1 -Skip @{ 1 = $true } | Should -Be 2
+        Get-NextStep -Step 0 -Direction 1 -Skip @{} | Should -Be 1
+    }
+    It 'walks back over skipped steps and stops at the first shown one' {
+        Get-NextStep -Step 2 -Direction -1 -Skip @{ 1 = $true } | Should -Be 0
+        Get-NextStep -Step 2 -Direction -1 -Skip @{ 0 = $true; 1 = $true } | Should -Be 2
+    }
+    It 'resolves defaultRepo' {
+        (Resolve-DefaultRepoItem -DefaultRepo 'none' -Workspace 'C:\w').Label | Should -Be 'none'
+        (Resolve-DefaultRepoItem -DefaultRepo 'blog' -Workspace 'C:\w' -RepoNames @('blog')).Value | Should -Be 'C:\w\blog'
+        Resolve-DefaultRepoItem -DefaultRepo '' -Workspace 'C:\w' | Should -BeNullOrEmpty
+        { Resolve-DefaultRepoItem -DefaultRepo 'gone' -Workspace 'C:\w' -RepoNames @('blog') } | Should -Throw "*'defaultRepo' is 'gone'*"
+    }
+}
+
 Describe 'later commands' {
     BeforeAll {
         $script:later = Join-Path $PSScriptRoot '..' 'queue-prompt.ps1'
@@ -130,6 +148,15 @@ Describe 'later commands' {
     It 'cancel moves it to cancelled' {
         Invoke-Later cancel retro | Out-Null
         (Find-Job (Join-Path $ws '.prompt-queue') 'retro').Meta['status'] | Should -Be 'cancelled'
+    }
+
+    It 'uses defaultRepo and defaultPermissions from settings in later new' {
+        $s = Join-Path $TestDrive 'defaults.json'
+        '{ "defaultRepo": "blog", "defaultPermissions": "read-only" }' | Set-Content $s
+        pwsh -NoProfile -File $later new -Prompt 'from defaults' -Workspace $ws -Settings $s | Out-Null
+        $job = Get-Jobs (Join-Path $ws '.prompt-queue') | Where-Object { (Split-JobBody $_.Body)['Prompt'] -eq 'from defaults' }
+        $job.Meta['repo'] | Should -Be 'blog'
+        $job.Meta['permissions'] | Should -Be 'read-only'
     }
 
     It 'fails clearly for an unknown id' {

@@ -193,14 +193,17 @@ function Get-Header {
     $lines.Add((New-Line 'Queue a prompt for later' 'Magenta'))
 
     $names = @('repo', 'permissions', 'prompt', 'confirm')
+    $skipped = if ($State.Skip) { $State.Skip } else { @{} }
     $trail = for ($i = 0; $i -lt $names.Count; $i++) {
-        if ($i -eq $Step) { "[$($names[$i])]" } else { " $($names[$i]) " }
+        if ($skipped[$i]) { "($($names[$i]))" }
+        elseif ($i -eq $Step) { "[$($names[$i])]" }
+        else { " $($names[$i]) " }
     }
     $lines.Add((New-Line ('  ' + ($trail -join ' > ')) 'DarkGray'))
 
     $picked = @()
-    if ($State.Repo)        { $picked += "repo: $($State.Repo.Label)" }
-    if ($State.Permissions) { $picked += "permissions: $($State.Permissions)" }
+    if ($State.Repo)        { $picked += "repo: $($State.Repo.Label)$(if ($skipped[0]) { ' (default)' })" }
+    if ($State.Permissions) { $picked += "permissions: $($State.Permissions)$(if ($skipped[1]) { ' (default)' })" }
     $lines.Add((New-Line ('  ' + ($picked -join '   ')) 'DarkGray'))
     $lines.Add((New-Line))
     return , $lines
@@ -402,6 +405,26 @@ function Read-Confirm {
 
 # --- walkthrough -------------------------------------------------------------
 
+# The picker item for the defaultRepo setting: 'none', or a repo the picker can offer. $null when unset.
+function Resolve-DefaultRepoItem {
+    param([string]$DefaultRepo, [string]$Workspace, [string[]]$RepoNames = @())
+    if (-not $DefaultRepo) { return $null }
+    if ($DefaultRepo -eq 'none') { return @{ Label = 'none'; Value = $null; Hint = "work from $Workspace" } }
+    if ($DefaultRepo -notin $RepoNames) {
+        throw "Setting 'defaultRepo' is '$DefaultRepo', but no such repo is offered from $Workspace (check the name and include/exclude)"
+    }
+    @{ Label = $DefaultRepo; Value = (Join-Path $Workspace $DefaultRepo) }
+}
+
+# Next step in a direction, stepping over skipped ones. Stays put when there is nowhere to go back to.
+function Get-NextStep {
+    param([int]$Step, [int]$Direction, [hashtable]$Skip, [int]$Last = 3)
+    $next = $Step + $Direction
+    while ($next -ge 0 -and $next -le $Last -and $Skip[$next]) { $next += $Direction }
+    if ($next -lt 0) { return $Step }
+    $next
+}
+
 function Invoke-Later {
     param([string]$Workspace, [string]$SettingsPath)
 
@@ -429,8 +452,15 @@ function Invoke-Later {
         @{ Label = 'read-only'; Value = 'read-only'; Hint = 'investigate and report, change nothing' }
     )
 
-    $state = @{ Repo = $null; Permissions = $null; Prompt = '' }
-    $step  = 0
+    # Defaults pre-select an answer; skip flags take it without showing the step.
+    $skip  = @{ 0 = [bool]$config.skipRepo; 1 = [bool]$config.skipPermissions }
+    $state = @{
+        Repo        = Resolve-DefaultRepoItem -DefaultRepo $config.defaultRepo -Workspace $Workspace -RepoNames $names
+        Permissions = if ($skip[1]) { $config.defaultPermissions } else { $null }
+        Prompt      = ''
+        Skip        = $skip
+    }
+    $step  = Get-NextStep -Step -1 -Direction 1 -Skip $skip
     $outcome = $null
 
     $ctrlC = [Console]::TreatControlCAsInput
@@ -451,7 +481,7 @@ function Invoke-Later {
                 'quit' { $outcome = 'cancel' }
                 'back' {
                     if ($step -eq 2) { $state.Prompt = $result.Value }
-                    $step = [Math]::Max(0, $step - 1)
+                    $step = Get-NextStep -Step $step -Direction -1 -Skip $skip
                 }
                 'next' {
                     switch ($step) {
@@ -460,7 +490,7 @@ function Invoke-Later {
                         2 { $state.Prompt = $result.Value }
                         3 { $outcome = if ($result.Value -eq 'yes') { 'queue' } else { 'cancel' } }
                     }
-                    $step++
+                    $step = Get-NextStep -Step $step -Direction 1 -Skip $skip
                 }
             }
         }
@@ -658,6 +688,7 @@ function New-JobFromArgs {
     if (-not $PromptText.Trim()) { throw 'later new needs -Prompt "..."' }
 
     $perm = if ($PermissionArg) { $PermissionArg } else { $config.defaultPermissions }
+    if (-not $RepoArg) { $RepoArg = $config.defaultRepo }
     if ($perm -notin $PermissionChoices) { throw "-Permissions must be one of: $($PermissionChoices -join ', ')" }
 
     if (-not $RepoArg -or $RepoArg -eq 'none') {

@@ -264,6 +264,14 @@ get its default. A missing file means all defaults. `-Settings <path>` points at
 Keys starting with `_` are ignored, so `_comment` notes are fine; unknown keys print a warning.
 A bad value stops the script with a message naming the setting.
 
+Every step can take a default; `skipRepo` / `skipPermissions` drop that step from the walkthrough
+and use the default. Skipped steps show in parentheses in the step trail, and the pick is marked
+`(default)`. Example - always queue for `retro-board` with `ask`, straight to the prompt:
+
+```json
+{ "defaultRepo": "retro-board", "skipRepo": true, "defaultPermissions": "ask", "skipPermissions": true }
+```
+
 | Option | Default | What it does |
 |---|---|---|
 | `workspace` | `C:\workspace` | Folder whose subfolders are offered as repos, and where `.prompt-queue` lives. Environment variables like `%USERPROFILE%` expand. `-Workspace` overrides it |
@@ -272,7 +280,10 @@ A bad value stops the script with a message naming the setting.
 | `requireGit` | `true` | Only list folders that contain `.git`. `false` lists every folder (dot-folders stay hidden) |
 | `showNone` | `true` | Offer `none` (work from the workspace root) at the top of the repo list |
 | `recentCount` | `3` | How many recently queued repos to pin under `none`. `0` turns recents off |
-| `defaultPermissions` | `allow-all` | Highlighted choice on the permissions step: `allow-all`, `ask`, or `read-only` |
+| `defaultRepo` | `""` | Repo pre-selected on the repo step: a folder name or `none`. Empty means nothing pre-selected. Also what `later new` uses without `-Repo` |
+| `skipRepo` | `false` | Skip the repo step and use `defaultRepo`. Needs `defaultRepo` set, or the script stops with an error |
+| `defaultPermissions` | `allow-all` | Pre-selected choice on the permissions step: `allow-all`, `ask`, or `read-only`. Also what `later new` uses without `-Permissions` |
+| `skipPermissions` | `false` | Skip the permissions step and use `defaultPermissions` |
 | `maxListRows` | `0` | Cap on repo rows shown at once. `0` fits the terminal height |
 | `maxAttempts` | `3` | Runner: how many times a job that keeps going stale is requeued before it is marked `failed`. Out-of-tokens deferrals don't count |
 | `staleHours` | `4` | Runner: a job in `working/` is stale when its runner process is gone, or (any other worker) its file hasn't changed for this many hours |

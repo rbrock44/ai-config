@@ -262,6 +262,28 @@ Describe 'Read-LaterSettings' {
         { Read-LaterSettings -Path $p } | Should -Throw
     }
 
+    It 'requires defaultRepo when skipRepo is on' {
+        $p = Join-Path $TestDrive 'skip.json'
+        '{ "skipRepo": true }' | Set-Content $p
+        { Read-LaterSettings -Path $p } | Should -Throw "*'defaultRepo' needs a value*"
+    }
+
+    It 'accepts skip flags with defaults' {
+        $p = Join-Path $TestDrive 'skip-ok.json'
+        '{ "defaultRepo": "none", "skipRepo": true, "defaultPermissions": "ask", "skipPermissions": true }' | Set-Content $p
+        $s = (Read-LaterSettings -Path $p).Settings
+        $s.skipRepo | Should -BeTrue
+        $s.defaultRepo | Should -Be 'none'
+        $s.skipPermissions | Should -BeTrue
+        $s.defaultPermissions | Should -Be 'ask'
+    }
+
+    It 'rejects a non-text defaultRepo' {
+        $p = Join-Path $TestDrive 'bad-repo.json'
+        '{ "defaultRepo": 5 }' | Set-Content $p
+        { Read-LaterSettings -Path $p } | Should -Throw
+    }
+
     It 'accepts the example file without warnings' {
         $r = Read-LaterSettings -Path (Join-Path $PSScriptRoot '..' 'later.settings.example.json')
         $r.Warnings.Count | Should -Be 0
