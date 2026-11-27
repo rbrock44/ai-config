@@ -74,6 +74,7 @@ process.stdin.on('end', () => {
     'If anything from this session is still unfinished, or you are waiting on the user for an',
     'answer or approval, stop now and leave the queue alone - it will be offered again later.',
     `Otherwise read ${QUEUE_DIR}/README.md and work the queue, one prompt at a time.`,
+    `Your session id is ${session} - claim with -Worker session:${session} -Session ${session}.`,
   ].join(' ');
 
   process.stdout.write(JSON.stringify({ decision: 'block', reason }));

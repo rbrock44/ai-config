@@ -14,11 +14,22 @@ later.settings.example.json to start one. -Workspace and -Settings override.
 Dot-source the script to load its helpers without running the walkthrough.
 #>
 param(
+    [Parameter(Position = 0)][string]$Command,
+    [Parameter(Position = 1)][string]$Id,
     [string]$Workspace,
-    [string]$Settings
+    [string]$Settings,
+    # used by agents: claim / start / finish
+    [string]$Worker,
+    [string]$Session,
+    [string]$Status,
+    [string]$Result,
+    # list / log
+    [switch]$All,
+    [switch]$Follow
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'queue-jobs.ps1')
 
 $AgentInstructions   = Join-Path $PSScriptRoot 'agent-instructions.md'
 $DefaultSettingsPath = Join-Path $PSScriptRoot 'later.settings.json'
@@ -471,11 +482,8 @@ function Invoke-Later {
     $pendingDir = Join-Path $queueDir 'pending'
     $recentPath = Join-Path $queueDir '.recent-repos.json'
 
-    foreach ($dir in @($queueDir, $pendingDir, (Join-Path $queueDir 'working'), (Join-Path $queueDir 'done'), (Join-Path $queueDir 'failed'))) {
-        if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }
-    }
-    # Always refresh, so edits to agent-instructions.md in the repo reach the queue.
-    Copy-Item -Path $AgentInstructions -Destination (Join-Path $queueDir 'README.md') -Force
+    Initialize-QueueDir $queueDir
+    Update-QueueReadme $queueDir
 
     $names = Get-RepoNames -Workspace $Workspace -Include $config.include -Exclude $config.exclude -RequireGit $config.requireGit
     $repoItems = Get-RepoItems -Workspace $Workspace -RepoNames $names -Recent (Get-RecentRepos $recentPath) `
@@ -537,30 +545,203 @@ function Invoke-Later {
     $repoName = if ($state.Repo.Value) { $state.Repo.Label } else { 'none' }
     $repoPath = if ($state.Repo.Value) { $state.Repo.Value } else { $Workspace }
 
-    $now  = Get-Date
-    $file = Join-Path $pendingDir ('{0}_{1}.md' -f $now.ToString('yyyy-MM-dd_HHmmss'), $repoName)
-    $content = @"
----
-created: $($now.ToString('yyyy-MM-ddTHH:mm:ss'))
-repo: $repoName
-path: $repoPath
-permissions: $($state.Permissions)
-status: pending
----
-
-$($state.Prompt)
-"@
-    Set-Content -Path $file -Value $content -Encoding utf8
+    $job = New-Job -QueueDir $queueDir -Repo $repoName -Path $repoPath -Permissions $state.Permissions -Prompt $state.Prompt
     if ($state.Repo.Value) { Add-RecentRepo -Path $recentPath -Name $repoName }
 
     $count = @(Get-ChildItem -Path $pendingDir -Filter '*.md').Count
-    Write-Host "Queued: $file" -ForegroundColor Green
+    Write-Host "Queued: $($job.Id)" -ForegroundColor Green
     Write-Host "  repo: $repoName   permissions: $($state.Permissions)" -ForegroundColor DarkGray
-    Write-Host "  $count pending. When tokens are back: work the queue in $queueDir" -ForegroundColor DarkGray
+    Write-Host "  $count pending. Check on it with: later list / later show $($job.Id)" -ForegroundColor DarkGray
     return 0
+}
+
+# --- queue management ----------------------------------------------------------
+
+# Copies agent-instructions.md to the queue's README.md, with this script's path filled in.
+function Update-QueueReadme {
+    param([string]$QueueDir)
+    $text = (Get-Content -LiteralPath $AgentInstructions -Raw) -replace '\{\{LATER\}\}', ($PSCommandPath -replace '\\', '/')
+    [IO.File]::WriteAllText((Join-Path $QueueDir 'README.md'), $text, [Text.UTF8Encoding]::new($false))
+}
+
+function Resolve-QueueDir {
+    param([string]$Workspace, [string]$SettingsPath)
+    if (-not $Workspace) { $Workspace = (Read-LaterSettings -Path $SettingsPath).Settings.workspace }
+    $queueDir = Join-Path $Workspace '.prompt-queue'
+    Initialize-QueueDir $queueDir
+    $queueDir
+}
+
+$StatusColors = @{
+    'pending' = 'Gray'; 'picked-up' = 'Cyan'; 'running' = 'Cyan'; 'done' = 'Green'
+    'failed' = 'Red'; 'cancelled' = 'DarkGray'; 'stale' = 'Yellow'
+}
+
+function Get-JobAge {
+    param([hashtable]$Job)
+    $stamp = @($Job.Meta['finished'], $Job.Meta['started'], $Job.Meta['picked_up'], $Job.Meta['created']) |
+        Where-Object { $_ } | Select-Object -First 1
+    if (-not $stamp) { return '' }
+    $span = (Get-Date) - [datetime]$stamp
+    if ($span.TotalMinutes -lt 1) { 'now' }
+    elseif ($span.TotalHours -lt 1) { '{0}m' -f [int]$span.TotalMinutes }
+    elseif ($span.TotalDays -lt 1) { '{0}h' -f [int][Math]::Floor($span.TotalHours) }
+    else { '{0}d' -f [int][Math]::Floor($span.TotalDays) }
+}
+
+function Show-JobList {
+    param([string]$QueueDir, [switch]$All)
+    $cutoff = (Get-Date).AddDays(-3)
+    $jobs = @(Get-Jobs $QueueDir | Where-Object {
+        $All -or $_.Folder -in 'pending', 'working', 'failed' -or
+            ($_.Meta['finished'] -and [datetime]$_.Meta['finished'] -gt $cutoff)
+    })
+    if ($jobs.Count -eq 0) { Write-Host 'Queue is empty.' -ForegroundColor DarkGray; return 0 }
+
+    Write-Host ('{0,-34} {1,-10} {2,-5} {3,-28} {4}' -f 'ID', 'STATUS', 'AGE', 'WORKER', 'PROMPT') -ForegroundColor DarkGray
+    foreach ($job in $jobs) {
+        $status = if (Test-JobStale $job) { 'stale' } else { $job.Meta['status'] }
+        $prompt = ((Split-JobBody $job.Body)['Prompt'] -split "`n")[0]
+        if ($prompt.Length -gt 50) { $prompt = $prompt.Substring(0, 47) + '...' }
+        $worker = [string]$job.Meta['worker']
+        if ($worker.Length -gt 28) { $worker = $worker.Substring(0, 25) + '...' }
+        Write-Host ('{0,-34} ' -f $job.Id) -NoNewline
+        Write-Host ('{0,-10} ' -f $status) -NoNewline -ForegroundColor ($StatusColors[$status] ?? 'Gray')
+        Write-Host ('{0,-5} {1,-28} {2}' -f (Get-JobAge $job), $worker, $prompt)
+    }
+    if (-not $All) { Write-Host "`nfinished jobs older than 3 days hidden - later list -All" -ForegroundColor DarkGray }
+    0
+}
+
+function Show-Job {
+    param([hashtable]$Job)
+    $status = if (Test-JobStale $Job) { 'stale (process gone - later retry to requeue)' } else { $Job.Meta['status'] }
+    Write-Host $Job.Id -ForegroundColor Magenta
+    Write-Host ('  {0,-12} ' -f 'status') -NoNewline
+    Write-Host $status -ForegroundColor ($StatusColors[$Job.Meta['status']] ?? 'Gray')
+    foreach ($key in 'repo', 'path', 'permissions', 'worker', 'session', 'pid', 'attempts', 'created', 'picked_up', 'started', 'finished', 'log') {
+        if ($Job.Meta[$key]) { Write-Host ('  {0,-12} {1}' -f $key, $Job.Meta[$key]) }
+    }
+    Write-Host "  file         $($Job.Path)" -ForegroundColor DarkGray
+
+    $sections = Split-JobBody $Job.Body
+    foreach ($name in $sections.Keys) {
+        Write-Host ''
+        Write-Host ($name -eq 'Prompt' ? 'Prompt' : $name) -ForegroundColor Cyan
+        $sections[$name] -split "`n" | ForEach-Object { Write-Host "  $_" }
+    }
+
+    $log = $Job.Meta['log']
+    if ($log -and (Test-Path -LiteralPath $log)) {
+        Write-Host ''
+        Write-Host 'Output (last 20 lines - later log for all)' -ForegroundColor Cyan
+        Get-Content -LiteralPath $log -Tail 20 | ForEach-Object { Write-Host "  $_" -ForegroundColor Gray }
+    }
+    if ($Job.Meta['session']) {
+        Write-Host ''
+        Write-Host "Full conversation: later resume $($Job.Id)" -ForegroundColor DarkGray
+    }
+    0
+}
+
+function Show-LaterHelp {
+    @'
+later                       queue a prompt (interactive walkthrough)
+later list [-All]           jobs with status, age, worker. -All includes old finished ones
+later show <id>             details, prompt, history, result, and the tail of its output
+later log <id> [-Follow]    full output of a headless run. -Follow streams it while running
+later resume <id>           open the job's Claude session to see or continue the conversation
+later retry <id>            put a failed, done, cancelled, or stuck job back in pending
+later cancel <id>           cancel a pending or running job (stops a headless run)
+
+For agents working the queue:
+later claim -Worker <name> [-Session <id>]       claim the oldest pending job, prints its file
+later start <id> [-Worker <name>] [-Session <id>]   mark it running
+later finish <id> -Status done|failed -Result "summary"
+
+<id> can be any unique part of the id, e.g. "retro" or "131736".
+'@ | Write-Host
+    0
+}
+
+function Invoke-LaterCommand {
+    param([string]$Command, [string]$Id, [string]$QueueDir)
+
+    $needsId = 'show', 'log', 'resume', 'retry', 'cancel', 'start', 'finish'
+    if ($Command -in $needsId -and -not $Id) { throw "later $Command needs a job id. Try: later list" }
+    $job = if ($Command -in $needsId) { Find-Job $QueueDir $Id } else { $null }
+
+    switch ($Command) {
+        { $_ -in 'list', 'ls' } { return Show-JobList -QueueDir $QueueDir -All:$All }
+        'show' { return Show-Job $job }
+        'log' {
+            $log = $job.Meta['log']
+            if (-not $log -or -not (Test-Path -LiteralPath $log)) {
+                Write-Host "No output log for $($job.Id) - only headless runs write one." -ForegroundColor Yellow
+                if ($job.Meta['session']) { Write-Host "Its conversation: later resume $($job.Id)" -ForegroundColor DarkGray }
+                return 1
+            }
+            if ($Follow) { Get-Content -LiteralPath $log -Wait | Out-Host } else { Get-Content -LiteralPath $log | Out-Host }
+            return 0
+        }
+        'resume' {
+            if (-not $job.Meta['session']) { throw "$($job.Id) has no recorded Claude session" }
+            $dir = if ($job.Meta['path'] -and (Test-Path -LiteralPath $job.Meta['path'])) { $job.Meta['path'] } else { Split-Path $QueueDir -Parent }
+            # Start-Process keeps claude on this console; & inside a function would capture its output.
+            $proc = Start-Process -FilePath (Get-Command claude.cmd).Source -ArgumentList '--resume', $job.Meta['session'] `
+                -WorkingDirectory $dir -NoNewWindow -Wait -PassThru
+            return $proc.ExitCode
+        }
+        'retry' {
+            if ($job.Meta['status'] -eq 'pending') { Write-Host "$($job.Id) is already pending." -ForegroundColor DarkGray; return 0 }
+            if ($job.Meta['status'] -eq 'running' -and -not (Test-JobStale $job)) {
+                throw "$($job.Id) is running. Cancel it first: later cancel $($job.Id)"
+            }
+            [void](Set-JobStatus -Job $job -Status 'pending' -Event "requeued (was $($job.Meta['status']))" -Fields @{
+                worker = ''; session = ''; pid = ''; picked_up = ''; started = ''; finished = '' })
+            Write-Host "Requeued $($job.Id)" -ForegroundColor Green
+            return 0
+        }
+        'cancel' {
+            if ($job.Folder -notin 'pending', 'working') { throw "$($job.Id) is $($job.Meta['status']), nothing to cancel" }
+            if ($job.Meta['status'] -eq 'running' -and $job.Meta['pid'] -and -not (Test-JobStale $job) -and
+                $job.Meta['worker'] -like "runner:$($env:COMPUTERNAME):*") {
+                & taskkill /PID $job.Meta['pid'] /T /F | Out-Null
+            }
+            [void](Set-JobStatus -Job $job -Status 'cancelled' -Event 'cancelled by user' -Fields @{ finished = (Get-JobTimestamp) })
+            Write-Host "Cancelled $($job.Id)" -ForegroundColor Yellow
+            return 0
+        }
+        'claim' {
+            if (-not $Worker) { throw 'later claim needs -Worker <name>, e.g. -Worker session:<session id>' }
+            $claimed = Invoke-JobClaim -QueueDir $QueueDir -Worker $Worker -Session $Session
+            if (-not $claimed) { [Console]::Out.WriteLine('Nothing pending.'); return 1 }
+            [Console]::Out.WriteLine($claimed.Path)
+            return 0
+        }
+        'start' {
+            $fields = @{ started = (Get-JobTimestamp) }
+            if ($Worker)  { $fields.worker = $Worker }
+            if ($Session) { $fields.session = $Session }
+            [void](Set-JobStatus -Job $job -Status 'running' -Event "started by $($Worker ? $Worker : $job.Meta['worker'])" -Fields $fields)
+            return 0
+        }
+        'finish' {
+            if ($Status -notin 'done', 'failed') { throw 'later finish needs -Status done or -Status failed' }
+            if ($Result) { Set-JobResult -Job $job -Text $Result }
+            [void](Set-JobStatus -Job $job -Status $Status -Fields @{ finished = (Get-JobTimestamp) })
+            return 0
+        }
+        { $_ -in 'help', '-h', '--help', '?' } { return Show-LaterHelp }
+        default { throw "Unknown command '$Command'. Try: later help" }
+    }
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
     $settingsPath = if ($Settings) { $Settings } else { $DefaultSettingsPath }
-    exit (Invoke-Later -Workspace $Workspace -SettingsPath $settingsPath)
+    if (-not $Command -or $Command -eq 'new') {
+        exit (Invoke-Later -Workspace $Workspace -SettingsPath $settingsPath)
+    }
+    $queueDir = Resolve-QueueDir -Workspace $Workspace -SettingsPath $settingsPath
+    exit (Invoke-LaterCommand -Command $Command -Id $Id -QueueDir $queueDir)
 }

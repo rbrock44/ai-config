@@ -122,9 +122,44 @@ that can read files can work the queue.
     the most recent at the top of the repo list
 * `prompt-queue/later.settings.example.json`
   * Template for personal settings, see [Settings](#later-settings) below
+* `prompt-queue/queue-jobs.ps1`
+  * Shared job helpers (read/write job files, claim, status changes) used by `later` and the runner
 * `prompt-queue/agent-instructions.md`
-  * How an agent works the queue: oldest first, append a result, move to `done/` or `failed/`.
-    Copied to `.prompt-queue\README.md` on every run, so edit it here
+  * How an agent works the queue: claim, start, finish through `later` commands so every change
+    is recorded the same way. Copied to `.prompt-queue\README.md` on every run, so edit it here
+
+<a id="managing-jobs"></a>
+**Managing jobs** — each queued prompt is a job with a status, a worker, and a history:
+
+| Status | Folder | Meaning |
+|---|---|---|
+| `pending` | `pending/` | Waiting |
+| `picked-up` | `working/` | Claimed by a worker, not started yet |
+| `running` | `working/` | Agent is working it |
+| `done` | `done/` | Finished, `## Result` has the summary |
+| `failed` | `failed/` | Could not finish, `## Result` says why |
+| `cancelled` | `cancelled/` | Cancelled with `later cancel` |
+
+Each job file records `worker` (`session:<id>` for an interactive Claude session,
+`runner:<pc>:<pid>` for the scheduled runner), `session` (the Claude session id), `pid`,
+`attempts`, `picked_up` / `started` / `finished`, and `log`, plus a `## History` line for every
+change. `later list` shows `stale` for a runner job whose process is gone.
+
+```powershell
+later                       # queue a prompt (walkthrough)
+later list [-All]           # status, age, worker, prompt. -All includes finished jobs older than 3 days
+later show <id>             # details, prompt, history, result, tail of the output
+later log <id> [-Follow]    # full output of a headless run; -Follow streams it while it runs
+later resume <id>           # open the job's Claude session to read or continue the conversation
+later retry <id>            # failed / done / cancelled / stale job back to pending
+later cancel <id>           # cancel a pending or running job (stops a headless run)
+later help
+```
+
+`<id>` is any unique part of the id — `later show retro` or `later log 131736`.
+
+Agents use `later claim -Worker <name> [-Session <id>]`, `later start <id>`, and
+`later finish <id> -Status done|failed -Result "..."`; see `agent-instructions.md`.
 
 Setup is one alias, `later`, already in the `scripts` repo's PowerShell profile and `.bashrc`:
 
@@ -153,14 +188,17 @@ turn and the queue sits. The scheduled runner covers that gap.
   while logged on, catches up after sleep)
 * Nothing waiting → exits at once, no Claude call, no tokens
 * Prompts waiting and no other worker (fresh `.worker.json`, or a file in `working/` touched in
-  the last 30 min) → starts `claude -p` in `C:\workspace` with `--permission-mode auto` to work
-  the queue
-* Still out of tokens → Claude exits with a limit error, files stay in `pending/`, the next run
-  tries again
+  the last 30 min) → works them one at a time, oldest first. Each job gets its own
+  `claude -p` run in the job's `path`, with `--permission-mode auto` and a fresh session id
+* Per job it records worker, session, pid, and timestamps, writes the output to
+  `.prompt-queue\logs\<id>.log`, and puts the agent's final summary in `## Result`. The agent
+  ends with `QUEUE-STATUS: done|failed`; with no marker, exit code decides
+* Still out of tokens → the job goes back to `pending` (history says `deferred`), the runner
+  stops, the next run tries again
 * Headless can't ask, so `ask` prompts are left in `pending/` for an interactive session, and
-  prompts that need an answer midway go to `failed/` with the question in `## Result`
+  prompts that need an answer midway end `failed` with the question in `## Result`
 * Never commits or pushes. Commits wait for you
-* Everything is logged to `C:\workspace\.prompt-queue\runner.log`
+* Runner activity (skips, starts, outcomes) goes to `C:\workspace\.prompt-queue\runner.log`
 
 Setup:
 
