@@ -129,7 +129,7 @@ $task
     $runLog = "$log.run"
     $claude = (Get-Command claude.cmd).Source
     $claudeArgs = if ($resume) { @('-p', '--resume', $session) } else { @('-p', '--session-id', $session, '--name', "queue-$($Job.Id)") }
-    $claudeArgs += @('--permission-mode', $PermissionMode)
+    $claudeArgs += @('--permission-mode', $PermissionMode, '--output-format', 'json')
     $proc = Start-Process -FilePath $claude -ArgumentList $claudeArgs -WorkingDirectory $workDir -NoNewWindow -PassThru `
         -RedirectStandardInput $prompt -RedirectStandardOutput $runLog -RedirectStandardError $errLog
 
@@ -139,8 +139,18 @@ $task
     $proc.WaitForExit()
     $code = $proc.ExitCode
 
+    # stdout is one JSON result (text, cost, timing, tokens). Keep the raw JSON next to the log,
+    # add the numbers to the job, and use the result text as this run's output.
+    $raw = if (Test-Path $runLog) { "$(Get-Content $runLog -Raw)" } else { '' }
+    $usage = ConvertFrom-RunJson $raw
+    if ($usage) {
+        Set-Content -Path ([IO.Path]::ChangeExtension($log, '.json')) -Value $raw.Trim() -Encoding utf8
+        $Job = Find-Job $QueueDir $Job.Id
+        Add-JobUsage -Job $Job -Usage $usage
+        Save-Job $Job
+    }
     # This run's output, plus stderr, appended to the job's log so `later log` shows every run.
-    $output = if (Test-Path $runLog) { "$(Get-Content $runLog -Raw)" } else { '' }
+    $output = if ($usage) { [string]$usage.Result } else { $raw }
     if ((Test-Path $errLog) -and (Get-Item $errLog).Length -gt 0) { $output += "`n--- stderr ---`n$(Get-Content $errLog -Raw)" }
     Add-Content -Path $log -Value $output
     Remove-Item $errLog, $prompt, $runLog -Force -ErrorAction SilentlyContinue

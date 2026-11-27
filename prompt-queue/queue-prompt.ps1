@@ -542,6 +542,8 @@ function Show-JobList {
         Write-Host ('{0,-12} ' -f $status) -NoNewline -ForegroundColor ($StatusColors[$status] ?? 'Gray')
         Write-Host ('{0,-5} {1,-28} {2}' -f (Get-JobAge $job), $worker, $prompt)
     }
+    $spent = ($jobs | ForEach-Object { [double]($_.Meta['cost'] ?? 0) } | Measure-Object -Sum).Sum
+    if ($spent -gt 0) { Write-Host ("`nheadless runs above cost `${0:0.00}" -f $spent) -ForegroundColor DarkGray }
     if (-not $All) { Write-Host "`nfinished jobs older than 3 days hidden - later list -All" -ForegroundColor DarkGray }
     $limit = Get-QueueLimit $QueueDir
     if ($limit) { Write-Host "out of tokens until $($limit.ToString('ddd h:mm tt')) - the runner picks up again 2 min after" -ForegroundColor Yellow }
@@ -556,6 +558,15 @@ function Show-Job {
     Write-Host $status -ForegroundColor ($StatusColors[$Job.Meta['status']] ?? 'Gray')
     foreach ($key in 'repo', 'path', 'permissions', 'worker', 'session', 'pid', 'attempts', 'created', 'picked_up', 'started', 'finished', 'log') {
         if ($Job.Meta[$key]) { Write-Host ('  {0,-12} {1}' -f $key, $Job.Meta[$key]) }
+    }
+    # Usage: headless runs report it; for others, show wall time from started to finished.
+    if ($Job.Meta['cost']) {
+        Write-Host ('  {0,-12} ${1}' -f 'cost', $Job.Meta['cost'])
+        Write-Host ('  {0,-12} {1}  ({2} turns)' -f 'run time', (Format-Duration ([long]$Job.Meta['duration'])), $Job.Meta['turns'])
+        Write-Host ('  {0,-12} {1:N0} in / {2:N0} out' -f 'tokens', [long]$Job.Meta['tokens_in'], [long]$Job.Meta['tokens_out'])
+    } elseif ($Job.Meta['started'] -and $Job.Meta['finished']) {
+        $wall = ([datetime]$Job.Meta['finished'] - [datetime]$Job.Meta['started']).TotalSeconds
+        Write-Host ('  {0,-12} {1}  (wall clock, no usage recorded)' -f 'run time', (Format-Duration ([long]$wall)))
     }
     Write-Host "  file         $($Job.Path)" -ForegroundColor DarkGray
 

@@ -26,7 +26,8 @@ $JobStatusFolder = [ordered]@{
 }
 $JobFolders = @('pending', 'working', 'waiting', 'done', 'failed', 'cancelled')
 $JobFields  = @('id', 'created', 'repo', 'path', 'permissions', 'status', 'worker', 'session', 'pid',
-                'attempts', 'answer_pending', 'picked_up', 'started', 'finished', 'log')
+                'attempts', 'answer_pending', 'picked_up', 'started', 'finished', 'log',
+                'cost', 'duration', 'turns', 'tokens_in', 'tokens_out')
 
 function Get-JobTimestamp { (Get-Date).ToString('yyyy-MM-ddTHH:mm:ss') }
 
@@ -234,6 +235,47 @@ function New-Job {
     Add-JobEvent -Job $job -Text 'queued'
     Save-Job $job
     $job
+}
+
+# --- usage ---------------------------------------------------------------------
+
+# Parses `claude -p --output-format json` stdout. Returns @{ Result; Cost; Seconds; Turns;
+# TokensIn; TokensOut; IsError } or $null when it isn't that JSON (e.g. a plain limit message).
+function ConvertFrom-RunJson {
+    param([string]$Raw)
+    if (-not $Raw -or $Raw.TrimStart()[0] -ne '{') { return $null }
+    try { $j = $Raw | ConvertFrom-Json } catch { return $null }
+    if ($null -eq $j.PSObject.Properties['result'] -and $null -eq $j.PSObject.Properties['total_cost_usd']) { return $null }
+    $u = $j.usage
+    $in = 0
+    if ($u) { $in = [long]($u.input_tokens ?? 0) + [long]($u.cache_read_input_tokens ?? 0) + [long]($u.cache_creation_input_tokens ?? 0) }
+    @{
+        Result    = [string]$j.result
+        Cost      = [double]($j.total_cost_usd ?? 0)
+        Seconds   = [Math]::Round([double]($j.duration_ms ?? 0) / 1000)
+        Turns     = [int]($j.num_turns ?? 0)
+        TokensIn  = $in
+        TokensOut = [long]($u.output_tokens ?? 0)
+        IsError   = [bool]$j.is_error
+    }
+}
+
+# Adds one run's usage to the job's totals (a resumed job has several runs).
+function Add-JobUsage {
+    param([Parameter(Mandatory)][hashtable]$Job, [Parameter(Mandatory)][hashtable]$Usage)
+    $Job.Meta['cost']       = '{0:0.0000}' -f ([double]($Job.Meta['cost'] ?? 0) + $Usage.Cost)
+    $Job.Meta['duration']   = [long]($Job.Meta['duration'] ?? 0) + $Usage.Seconds
+    $Job.Meta['turns']      = [int]($Job.Meta['turns'] ?? 0) + $Usage.Turns
+    $Job.Meta['tokens_in']  = [long]($Job.Meta['tokens_in'] ?? 0) + $Usage.TokensIn
+    $Job.Meta['tokens_out'] = [long]($Job.Meta['tokens_out'] ?? 0) + $Usage.TokensOut
+}
+
+function Format-Duration {
+    param([long]$Seconds)
+    if ($Seconds -lt 60) { return "${Seconds}s" }
+    $t = [TimeSpan]::FromSeconds($Seconds)
+    if ($t.TotalHours -ge 1) { return '{0}h {1}m' -f [int][Math]::Floor($t.TotalHours), $t.Minutes }
+    '{0}m {1}s' -f $t.Minutes, $t.Seconds
 }
 
 # --- token limits --------------------------------------------------------------

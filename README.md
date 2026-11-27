@@ -207,6 +207,11 @@ turn and the queue sits. The scheduled runner covers that gap.
   question in `## Result`. `ask` jobs investigate, then stop there before changing anything.
   `later answer <id> "..."` sends it back to pending and the next run resumes the same Claude
   session with the answer (`claude -p --resume`)
+* Runs use `--output-format json`, so each job also records `cost` (USD), `duration` (seconds),
+  `turns`, `tokens_in`, `tokens_out` - summed across resumed runs. `later show` prints them,
+  `later list` totals the cost of the jobs it lists, and the raw JSON is kept as
+  `logs\<id>.json`. The output text lands in the log when a run ends, so `later log -Follow`
+  shows each run as it finishes, not token by token
 * Each run first reaps stale jobs: back to `pending` while `attempts` < `maxAttempts`, else
   `failed` with a note. `later retry` resets `attempts` to 0. Both limits are in
   [Settings](#later-settings)
