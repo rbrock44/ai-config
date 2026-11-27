@@ -207,6 +207,9 @@ turn and the queue sits. The scheduled runner covers that gap.
   question in `## Result`. `ask` jobs investigate, then stop there before changing anything.
   `later answer <id> "..."` sends it back to pending and the next run resumes the same Claude
   session with the answer (`claude -p --resume`)
+* Each run first reaps stale jobs: back to `pending` while `attempts` < `maxAttempts`, else
+  `failed` with a note. `later retry` resets `attempts` to 0. Both limits are in
+  [Settings](#later-settings)
 * Never commits or pushes. Commits wait for you
 * Runner activity (skips, starts, outcomes) goes to `C:\workspace\.prompt-queue\runner.log`
 
@@ -256,6 +259,8 @@ A bad value stops the script with a message naming the setting.
 | `recentCount` | `3` | How many recently queued repos to pin under `none`. `0` turns recents off |
 | `defaultPermissions` | `allow-all` | Highlighted choice on the permissions step: `allow-all`, `ask`, or `read-only` |
 | `maxListRows` | `0` | Cap on repo rows shown at once. `0` fits the terminal height |
+| `maxAttempts` | `3` | Runner: how many times a job that keeps going stale is requeued before it is marked `failed`. Out-of-tokens deferrals don't count |
+| `staleHours` | `4` | Runner: a job in `working/` is stale when its runner process is gone, or (any other worker) its file hasn't changed for this many hours |
 
 ---
 

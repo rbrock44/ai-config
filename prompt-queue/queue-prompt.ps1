@@ -39,79 +39,6 @@ $ErrorActionPreference = 'Stop'
 
 $AgentInstructions   = Join-Path $PSScriptRoot 'agent-instructions.md'
 $DefaultSettingsPath = Join-Path $PSScriptRoot 'later.settings.json'
-$PermissionChoices   = @('allow-all', 'ask', 'read-only')
-
-# --- settings ----------------------------------------------------------------
-
-function Get-DefaultSettings {
-    [ordered]@{
-        workspace          = 'C:\workspace'
-        include            = @()
-        exclude            = @()
-        requireGit         = $true
-        showNone           = $true
-        recentCount        = 3
-        defaultPermissions = 'allow-all'
-        maxListRows        = 0
-    }
-}
-
-# Reads the settings file over the defaults. A missing file is fine; a broken one is an error.
-# Returns @{ Settings = <ordered hashtable>; Warnings = <string[]> }.
-function Read-LaterSettings {
-    param([string]$Path)
-
-    $settings = Get-DefaultSettings
-    $warnings = [System.Collections.Generic.List[string]]::new()
-
-    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) {
-        return @{ Settings = $settings; Warnings = @($warnings) }
-    }
-
-    try {
-        $json = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -AsHashtable
-    }
-    catch {
-        throw "Could not read settings file ${Path}: $($_.Exception.Message)"
-    }
-    if ($null -eq $json) { return @{ Settings = $settings; Warnings = @($warnings) } }
-
-    foreach ($key in $json.Keys) {
-        if ($key.StartsWith('_')) { continue }   # "_comment" style keys are allowed
-        if (-not $settings.Contains($key)) {
-            $warnings.Add("unknown setting '$key' ignored")
-            continue
-        }
-        $value = $json[$key]
-        switch ($key) {
-            { $_ -in 'include', 'exclude' } {
-                $settings[$key] = @($value | Where-Object { $_ } | ForEach-Object { [string]$_ })
-            }
-            { $_ -in 'requireGit', 'showNone' } {
-                if ($value -isnot [bool]) { throw "Setting '$key' must be true or false" }
-                $settings[$key] = $value
-            }
-            { $_ -in 'recentCount', 'maxListRows' } {
-                if ($value -isnot [long] -and $value -isnot [int] -or $value -lt 0) {
-                    throw "Setting '$key' must be a whole number, 0 or more"
-                }
-                $settings[$key] = [int]$value
-            }
-            'defaultPermissions' {
-                if ($value -notin $PermissionChoices) {
-                    throw "Setting 'defaultPermissions' must be one of: $($PermissionChoices -join ', ')"
-                }
-                $settings[$key] = $value
-            }
-            'workspace' {
-                if (-not $value) { throw "Setting 'workspace' cannot be empty" }
-                $settings[$key] = [Environment]::ExpandEnvironmentVariables([string]$value)
-            }
-        }
-    }
-
-    return @{ Settings = $settings; Warnings = @($warnings) }
-}
 
 # --- repos and recents -------------------------------------------------------
 
@@ -766,8 +693,8 @@ function Invoke-LaterCommand {
             if ($job.Meta['status'] -eq 'running' -and -not (Test-JobStale $job)) {
                 throw "$($job.Id) is running. Cancel it first: later cancel $($job.Id)"
             }
-            [void](Set-JobStatus -Job $job -Status 'pending' -Event "requeued (was $($job.Meta['status']))" -Fields @{
-                worker = ''; session = ''; pid = ''; picked_up = ''; started = ''; finished = '' })
+            [void](Set-JobStatus -Job $job -Status 'pending' -Event "requeued by user (was $($job.Meta['status'])), attempts reset" -Fields @{
+                worker = ''; session = ''; pid = ''; picked_up = ''; started = ''; finished = ''; attempts = 0; answer_pending = '' })
             Write-Host "Requeued $($job.Id)" -ForegroundColor Green
             return 0
         }

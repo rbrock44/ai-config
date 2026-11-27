@@ -7,5 +7,7 @@
   "showNone": true,
   "recentCount": 3,
   "defaultPermissions": "allow-all",
-  "maxListRows": 0
+  "maxListRows": 0,
+  "maxAttempts": 3,
+  "staleHours": 4
 }

@@ -286,10 +286,125 @@ function Set-QueueLimit {
         Set-Content -LiteralPath (Join-Path $QueueDir '.limit.json') -Encoding utf8
 }
 
-# True when a running job's process is known to be gone (only checkable for runs on this PC).
+# Why a claimed job looks abandoned, or $null when it doesn't.
+#  - a runner job on this PC whose process is gone
+#  - anything else in working/ with no change to its file for StaleHours
+function Get-JobStaleReason {
+    param([hashtable]$Job, [int]$StaleHours = 4)
+    if ($Job.Folder -ne 'working') { return $null }
+    $localRunner = $Job.Meta['worker'] -like "runner:$($env:COMPUTERNAME):*"
+    if ($localRunner -and $Job.Meta['pid']) {
+        if (Get-Process -Id ([int]$Job.Meta['pid']) -ErrorAction SilentlyContinue) { return $null }
+        return 'process gone'
+    }
+    $idle = (Get-Date) - (Get-Item -LiteralPath $Job.Path).LastWriteTime
+    if ($idle.TotalHours -ge $StaleHours) { return "no activity for $([int]$idle.TotalHours)h" }
+    $null
+}
+
 function Test-JobStale {
-    param([hashtable]$Job)
-    if ($Job.Meta['status'] -ne 'running' -or -not $Job.Meta['pid']) { return $false }
-    if ($Job.Meta['worker'] -notlike "runner:$($env:COMPUTERNAME):*") { return $false }
-    -not (Get-Process -Id ([int]$Job.Meta['pid']) -ErrorAction SilentlyContinue)
+    param([hashtable]$Job, [int]$StaleHours = 4)
+    [bool](Get-JobStaleReason -Job $Job -StaleHours $StaleHours)
+}
+
+# Requeues abandoned jobs, or fails them once they have used MaxAttempts. Returns what it did.
+function Invoke-StaleReaper {
+    param([Parameter(Mandatory)][string]$QueueDir, [int]$MaxAttempts = 3, [int]$StaleHours = 4)
+    foreach ($job in Get-Jobs $QueueDir -Folders 'working') {
+        $reason = Get-JobStaleReason -Job $job -StaleHours $StaleHours
+        if (-not $reason) { continue }
+        $attempts = [int]($job.Meta['attempts'] ?? 0)
+        if ($attempts -lt $MaxAttempts) {
+            [void](Set-JobStatus -Job $job -Status 'pending' -Event "requeued: stale ($reason), attempt $attempts of $MaxAttempts used" -Fields @{
+                worker = ''; pid = ''; picked_up = ''; started = '' })
+            "$($job.Id): requeued ($reason)"
+        } else {
+            Set-JobResult -Job $job -Text "Gave up after $attempts attempts - last one went stale ($reason). Check ``later log $($job.Id)``, then ``later retry $($job.Id)`` to try again."
+            [void](Set-JobStatus -Job $job -Status 'failed' -Event "failed: stale ($reason) after $attempts attempts" -Fields @{
+                pid = ''; finished = (Get-JobTimestamp) })
+            "$($job.Id): failed after $attempts attempts ($reason)"
+        }
+    }
+}
+
+$PermissionChoices = @('allow-all', 'ask', 'read-only')
+
+# --- settings ----------------------------------------------------------------
+
+function Get-DefaultSettings {
+    [ordered]@{
+        workspace          = 'C:\workspace'
+        include            = @()
+        exclude            = @()
+        requireGit         = $true
+        showNone           = $true
+        recentCount        = 3
+        defaultPermissions = 'allow-all'
+        maxListRows        = 0
+        maxAttempts        = 3
+        staleHours         = 4
+    }
+}
+
+# Reads the settings file over the defaults. A missing file is fine; a broken one is an error.
+# Returns @{ Settings = <ordered hashtable>; Warnings = <string[]> }.
+function Read-LaterSettings {
+    param([string]$Path)
+
+    $settings = Get-DefaultSettings
+    $warnings = [System.Collections.Generic.List[string]]::new()
+
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) {
+        return @{ Settings = $settings; Warnings = @($warnings) }
+    }
+
+    try {
+        $json = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -AsHashtable
+    }
+    catch {
+        throw "Could not read settings file ${Path}: $($_.Exception.Message)"
+    }
+    if ($null -eq $json) { return @{ Settings = $settings; Warnings = @($warnings) } }
+
+    foreach ($key in $json.Keys) {
+        if ($key.StartsWith('_')) { continue }   # "_comment" style keys are allowed
+        if (-not $settings.Contains($key)) {
+            $warnings.Add("unknown setting '$key' ignored")
+            continue
+        }
+        $value = $json[$key]
+        switch ($key) {
+            { $_ -in 'include', 'exclude' } {
+                $settings[$key] = @($value | Where-Object { $_ } | ForEach-Object { [string]$_ })
+            }
+            { $_ -in 'requireGit', 'showNone' } {
+                if ($value -isnot [bool]) { throw "Setting '$key' must be true or false" }
+                $settings[$key] = $value
+            }
+            { $_ -in 'recentCount', 'maxListRows' } {
+                if ($value -isnot [long] -and $value -isnot [int] -or $value -lt 0) {
+                    throw "Setting '$key' must be a whole number, 0 or more"
+                }
+                $settings[$key] = [int]$value
+            }
+            { $_ -in 'maxAttempts', 'staleHours' } {
+                if ($value -isnot [long] -and $value -isnot [int] -or $value -lt 1) {
+                    throw "Setting '$key' must be a whole number, 1 or more"
+                }
+                $settings[$key] = [int]$value
+            }
+            'defaultPermissions' {
+                if ($value -notin $PermissionChoices) {
+                    throw "Setting 'defaultPermissions' must be one of: $($PermissionChoices -join ', ')"
+                }
+                $settings[$key] = $value
+            }
+            'workspace' {
+                if (-not $value) { throw "Setting 'workspace' cannot be empty" }
+                $settings[$key] = [Environment]::ExpandEnvironmentVariables([string]$value)
+            }
+        }
+    }
+
+    return @{ Settings = $settings; Warnings = @($warnings) }
 }

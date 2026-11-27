@@ -22,6 +22,7 @@ param(
     [string]$Workspace = 'C:\workspace',
     [int]$EveryMinutes = 30,
     [string]$PermissionMode = 'auto',
+    [string]$Settings = (Join-Path $PSScriptRoot 'later.settings.json'),
     [switch]$Install,
     [switch]$Uninstall
 )
@@ -151,8 +152,10 @@ $task
 
     $marker = [regex]::Match($output, '(?m)^\s*QUEUE-STATUS:\s*(done|failed|needs-input)\s*$')
     if (-not $marker.Success -and (Test-LimitText $output)) {
+        # Running out of tokens is not the job's fault - give the attempt back.
+        $attempts = [Math]::Max(0, [int]($current.Meta['attempts'] ?? 1) - 1)
         [void](Set-JobStatus -Job $current -Status 'pending' -Event "deferred: out of tokens (exit $code), will retry" -Fields @{
-            worker = ''; pid = ''; started = ''; picked_up = '' })
+            worker = ''; pid = ''; started = ''; picked_up = ''; attempts = $attempts })
         return 'deferred'
     }
 
@@ -182,6 +185,14 @@ function Register-ResetRun {
 
 if (-not (Test-Path $PendingDir)) { return }
 Initialize-QueueDir $QueueDir
+
+# Abandoned jobs (process gone, or untouched for staleHours) go back to pending, or fail once
+# they have used maxAttempts.
+$config = (Read-LaterSettings -Path $Settings).Settings
+foreach ($line in Invoke-StaleReaper -QueueDir $QueueDir -MaxAttempts $config.maxAttempts -StaleHours $config.staleHours) {
+    Write-RunnerLog "reaper: $line"
+}
+
 if (-not (Test-Workable)) { return }
 
 # Known to be out of tokens? Don't spend a claude start finding that out again.
