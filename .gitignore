@@ -35,3 +35,6 @@ desktop.ini
 # Memory stays local - accumulates project/client specifics
 claude/memory/
 memory/
+
+# Personal settings for the later script - copy from later.settings.example.json
+prompt-queue/later.settings.json

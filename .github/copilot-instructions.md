@@ -16,7 +16,8 @@ deploy; everything here is config and markdown that gets copied to a target loca
 - `prompt-queue/` — `queue-prompt.ps1` queues prompts to work later; `agent-instructions.md`
   is copied into the queue folder and tells any agent how to work it. Run via the `later`
   alias defined in the `scripts` repo's shell profiles. `claude/hooks/prompt-queue.js` is the
-  `Stop` hook that sends an idle Claude session to the queue
+  `Stop` hook that sends an idle Claude session to the queue. Personal `later` options go in
+  `prompt-queue/later.settings.json` (gitignored), copied from `later.settings.example.json`
 
 ## Conventions
 

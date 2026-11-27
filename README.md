@@ -109,10 +109,19 @@ Queue prompts while out of tokens, work them once tokens are back. Tool-agnostic
 that can read files can work the queue.
 
 * `prompt-queue/queue-prompt.ps1`
-  * Walks through: attach a repo (`none` or any git repo in the workspace, type to filter) →
-    permissions (`allow-all` default, `ask`, `read-only`) → prompt (blank line to finish) → confirm
-  * Always works from `C:\workspace`; override with `-Workspace <path>`
-  * Writes one markdown file per prompt to `C:\workspace\.prompt-queue\pending\`
+  * Walks through: attach a repo (`none`, recent repos, then every git repo in the workspace,
+    type to filter) → permissions (`allow-all` default, `ask`, `read-only`) → prompt (blank line
+    or Tab to finish) → confirm (must type `y`, `yes`, `n`, or `no`; blank re-asks)
+  * Full-screen and redrawn in place, so nothing piles up in scrollback; only the final
+    `Queued:` line is left behind
+  * `Tab` / `Enter` moves forward a step, `Shift+Tab` goes back with earlier picks kept, `Esc`
+    quits without queuing
+  * Works from `C:\workspace` unless settings say otherwise; `-Workspace <path>` overrides both
+  * Writes one markdown file per prompt to `<workspace>\.prompt-queue\pending\`
+  * Remembers repos it queued for in `<workspace>\.prompt-queue\.recent-repos.json` and pins
+    the most recent at the top of the repo list
+* `prompt-queue/later.settings.example.json`
+  * Template for personal settings, see [Settings](#later-settings) below
 * `prompt-queue/agent-instructions.md`
   * How an agent works the queue: oldest first, append a result, move to `done/` or `failed/`.
     Copied to `.prompt-queue\README.md` on every run, so edit it here
@@ -138,6 +147,29 @@ wmux-resumed session too: once tokens are back and its own work is finished, it 
 
 `permissions` is an instruction the agent reads, not enforcement — it cannot lift or tighten
 the permissions the agent session itself was started with.
+
+<a id="later-settings"></a>
+**Settings** — personal options for `later`, kept out of git:
+
+```powershell
+Copy-Item prompt-queue\later.settings.example.json prompt-queue\later.settings.json
+```
+
+Edit `prompt-queue/later.settings.json` (gitignored). Every option is optional; leave one out to
+get its default. A missing file means all defaults. `-Settings <path>` points at a different file.
+Keys starting with `_` are ignored, so `_comment` notes are fine; unknown keys print a warning.
+A bad value stops the script with a message naming the setting.
+
+| Option | Default | What it does |
+|---|---|---|
+| `workspace` | `C:\workspace` | Folder whose subfolders are offered as repos, and where `.prompt-queue` lives. Environment variables like `%USERPROFILE%` expand. `-Workspace` overrides it |
+| `include` | `[]` | Only list repos matching one of these names. Wildcards ok (`retro-*`). Empty means all |
+| `exclude` | `[]` | Hide repos matching any of these names. Wildcards ok. Applied after `include` |
+| `requireGit` | `true` | Only list folders that contain `.git`. `false` lists every folder (dot-folders stay hidden) |
+| `showNone` | `true` | Offer `none` (work from the workspace root) at the top of the repo list |
+| `recentCount` | `3` | How many recently queued repos to pin under `none`. `0` turns recents off |
+| `defaultPermissions` | `allow-all` | Highlighted choice on the permissions step: `allow-all`, `ask`, or `read-only` |
+| `maxListRows` | `0` | Cap on repo rows shown at once. `0` fits the terminal height |
 
 ---
 

@@ -1,0 +1,11 @@
+{
+  "_comment": "Copy to later.settings.json (gitignored) and edit. Options are documented in the README under Prompt Queue > Settings.",
+  "workspace": "C:\\workspace",
+  "include": [],
+  "exclude": [],
+  "requireGit": true,
+  "showNone": true,
+  "recentCount": 3,
+  "defaultPermissions": "allow-all",
+  "maxListRows": 0
+}
