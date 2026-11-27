@@ -236,6 +236,56 @@ function New-Job {
     $job
 }
 
+# --- token limits --------------------------------------------------------------
+
+# Text that means the run hit a usage limit rather than failing on its own.
+$LimitPattern = '(usage|rate|session|weekly|5-hour)[ -]limit|limit (reached|exceeded|will reset)|hit your limit|' +
+                'out of (tokens|credits)|credit balance is too low|resets? (at|in) \d'
+
+function Test-LimitText {
+    param([string]$Text)
+    [bool]($Text -match $LimitPattern)
+}
+
+# When a limit message says tokens come back. Understands an epoch after `|`
+# ("usage limit reached|1764273600"), a clock time ("resets 3pm", "resets at 3:30 PM"), and a
+# duration ("resets in 2h 15m", "try again in 45 minutes"). Returns a local [datetime] or $null.
+function Get-LimitResetTime {
+    param([string]$Text, [datetime]$Now = (Get-Date))
+    if (-not $Text) { return $null }
+    if ($Text -match '\|(\d{10})\b') {
+        return [DateTimeOffset]::FromUnixTimeSeconds([long]$Matches[1]).LocalDateTime
+    }
+    if ($Text -match '(?i)(?:resets?|try again)\s+in\s+(?:(\d+)\s*h(?:ours?|rs?)?)?\s*(?:(\d+)\s*m(?:in(?:utes?)?)?)?\b') {
+        $h = [int]($Matches[1] ?? 0); $m = [int]($Matches[2] ?? 0)
+        if ($h -or $m) { return $Now.AddHours($h).AddMinutes($m) }
+    }
+    if ($Text -match '(?i)resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b') {
+        $hour = [int]$Matches[1] % 12
+        if ($Matches[3] -ieq 'pm') { $hour += 12 }
+        $at = $Now.Date.AddHours($hour).AddMinutes([int]($Matches[2] ?? 0))
+        if ($at -le $Now) { $at = $at.AddDays(1) }
+        return $at
+    }
+    $null
+}
+
+# .limit.json in the queue holds the known reset time while tokens are out.
+function Get-QueueLimit {
+    param([Parameter(Mandatory)][string]$QueueDir)
+    $path = Join-Path $QueueDir '.limit.json'
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    try { $reset = [datetime](Get-Content -LiteralPath $path -Raw | ConvertFrom-Json).reset } catch { return $null }
+    if ($reset -le (Get-Date)) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue; return $null }
+    $reset
+}
+
+function Set-QueueLimit {
+    param([Parameter(Mandatory)][string]$QueueDir, [Parameter(Mandatory)][datetime]$Reset)
+    @{ reset = $Reset.ToString('yyyy-MM-ddTHH:mm:ss'); seen = (Get-JobTimestamp) } | ConvertTo-Json |
+        Set-Content -LiteralPath (Join-Path $QueueDir '.limit.json') -Encoding utf8
+}
+
 # True when a running job's process is known to be gone (only checkable for runs on this PC).
 function Test-JobStale {
     param([hashtable]$Job)

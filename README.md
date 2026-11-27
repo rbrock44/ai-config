@@ -195,8 +195,11 @@ turn and the queue sits. The scheduled runner covers that gap.
 * Per job it records worker, session, pid, and timestamps, writes the output to
   `.prompt-queue\logs\<id>.log`, and puts the agent's final summary in `## Result`. The agent
   ends with `QUEUE-STATUS: done|failed`; with no marker, exit code decides
-* Still out of tokens → the job goes back to `pending` (history says `deferred`), the runner
-  stops, the next run tries again
+* Still out of tokens → the job goes back to `pending` (history says `deferred`) and the runner
+  stops. If the limit message gives a reset time (`|<epoch>`, `resets 3pm`, `resets in 2h 15m`)
+  it is saved to `.prompt-queue\.limit.json`, polls skip without starting Claude until then, and
+  a one-off task `prompt-queue-runner-reset` runs the queue 2 min after the reset. `later list`
+  shows `out of tokens until ...`. No reset time found → the next poll retries
 * Headless can't ask mid-run, so a job that needs an answer stops as `needs-input` with the
   question in `## Result`. `ask` jobs investigate, then stop there before changing anything.
   `later answer <id> "..."` sends it back to pending and the next run resumes the same Claude

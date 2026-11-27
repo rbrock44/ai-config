@@ -32,6 +32,9 @@ $TaskName = 'prompt-queue-runner'
 
 if ($Uninstall) {
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+    if (Get-ScheduledTask -TaskName "$TaskName-reset" -ErrorAction SilentlyContinue) {
+        Unregister-ScheduledTask -TaskName "$TaskName-reset" -Confirm:$false
+    }
     Write-Host "Removed scheduled task $TaskName"
     return
 }
@@ -58,7 +61,8 @@ $RunLock    = Join-Path $QueueDir '.runner.lock'
 $HookLock   = Join-Path $QueueDir '.worker.json'
 $StaleAfter = New-TimeSpan -Minutes 30
 $Worker     = "runner:$($env:COMPUTERNAME):$PID"
-$LimitText  = '(usage|rate|session|weekly)[ -]limit|limit (reached|exceeded)|out of (tokens|credits)|resets? (at|in)'
+$ResetTask  = "$TaskName-reset"
+$script:LastOutput = ''
 
 function Write-RunnerLog([string]$Message) {
     Add-Content -Path $RunnerLog -Value ('{0}  {1}' -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'), $Message)
@@ -139,13 +143,14 @@ $task
     if ((Test-Path $errLog) -and (Get-Item $errLog).Length -gt 0) { $output += "`n--- stderr ---`n$(Get-Content $errLog -Raw)" }
     Add-Content -Path $log -Value $output
     Remove-Item $errLog, $prompt, $runLog -Force -ErrorAction SilentlyContinue
+    $script:LastOutput = $output
 
     # The job may have been cancelled while it ran.
     $current = Find-Job $QueueDir $Job.Id
     if ($current.Meta['status'] -eq 'cancelled') { return 'cancelled' }
 
     $marker = [regex]::Match($output, '(?m)^\s*QUEUE-STATUS:\s*(done|failed|needs-input)\s*$')
-    if (-not $marker.Success -and $output -match $LimitText) {
+    if (-not $marker.Success -and (Test-LimitText $output)) {
         [void](Set-JobStatus -Job $current -Status 'pending' -Event "deferred: out of tokens (exit $code), will retry" -Fields @{
             worker = ''; pid = ''; started = ''; picked_up = '' })
         return 'deferred'
@@ -162,9 +167,26 @@ $task
     $status
 }
 
+# Schedules one extra run just after tokens come back, so the queue doesn't wait for the next poll.
+function Register-ResetRun {
+    param([datetime]$At)
+    $pwsh   = (Get-Command pwsh).Source
+    $action = New-ScheduledTaskAction -Execute $pwsh `
+        -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Workspace `"$Workspace`" -PermissionMode $PermissionMode"
+    $trigger  = New-ScheduledTaskTrigger -Once -At $At
+    $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable `
+        -ExecutionTimeLimit (New-TimeSpan -Hours 4) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    Register-ScheduledTask -TaskName $ResetTask -Action $action -Trigger $trigger -Settings $settings `
+        -Description 'One run of the prompt-queue runner right after Claude tokens reset' -Force | Out-Null
+}
+
 if (-not (Test-Path $PendingDir)) { return }
 Initialize-QueueDir $QueueDir
 if (-not (Test-Workable)) { return }
+
+# Known to be out of tokens? Don't spend a claude start finding that out again.
+$limit = Get-QueueLimit $QueueDir
+if ($limit) { Write-RunnerLog "skip: out of tokens until $($limit.ToString('yyyy-MM-dd HH:mm'))"; return }
 
 # Another worker on it? The hook's lock, or anything in working/ touched recently.
 $now = Get-Date
@@ -200,7 +222,21 @@ try {
         }
         Write-RunnerLog "job $($job.Id): $outcome"
         Set-Content -Path $RunLock -Value $PID   # heartbeat
-        if ($outcome -eq 'deferred') { Write-RunnerLog 'out of tokens - stopping until the next run'; break }
+        if ($outcome -eq 'deferred') {
+            $reset = Get-LimitResetTime $script:LastOutput
+            if ($reset) {
+                Set-QueueLimit -QueueDir $QueueDir -Reset $reset
+                try {
+                    Register-ResetRun -At $reset.AddMinutes(2)
+                    Write-RunnerLog "out of tokens until $($reset.ToString('yyyy-MM-dd HH:mm')) - extra run scheduled for 2 min after"
+                } catch {
+                    Write-RunnerLog "out of tokens until $($reset.ToString('yyyy-MM-dd HH:mm')) - could not schedule extra run: $($_.Exception.Message)"
+                }
+            } else {
+                Write-RunnerLog 'out of tokens, reset time not found in the message - next scheduled run retries'
+            }
+            break
+        }
     }
     Write-RunnerLog "end: $(@(Get-ChildItem $PendingDir -Filter '*.md').Count) still pending"
 }

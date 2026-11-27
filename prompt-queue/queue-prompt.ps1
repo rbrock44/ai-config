@@ -612,6 +612,8 @@ function Show-JobList {
         Write-Host ('{0,-5} {1,-28} {2}' -f (Get-JobAge $job), $worker, $prompt)
     }
     if (-not $All) { Write-Host "`nfinished jobs older than 3 days hidden - later list -All" -ForegroundColor DarkGray }
+    $limit = Get-QueueLimit $QueueDir
+    if ($limit) { Write-Host "out of tokens until $($limit.ToString('ddd h:mm tt')) - the runner picks up again 2 min after" -ForegroundColor Yellow }
     0
 }
 
