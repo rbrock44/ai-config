@@ -238,6 +238,7 @@ Describe 'Read-LaterSettings' {
         $s.workspace | Should -Be 'C:\workspace'
         $s.maxAttempts | Should -Be 3
         $s.staleHours | Should -Be 4
+        $s.command | Should -Be 'claude -p'
     }
 
     It 'reads values, expands env vars, warns on unknown keys' {
@@ -287,5 +288,25 @@ Describe 'Read-LaterSettings' {
     It 'accepts the example file without warnings' {
         $r = Read-LaterSettings -Path (Join-Path $PSScriptRoot '..' 'later.settings.example.json')
         $r.Warnings.Count | Should -Be 0
+    }
+}
+
+Describe 'Run command' {
+    It 'splits words and keeps quoted parts whole' {
+        (Split-CommandLine 'my-agent --model "big one" -x') -join '|' | Should -Be 'my-agent|--model|big one|-x'
+    }
+    It 'knows claude from anything else' {
+        $c = Resolve-RunCommand 'claude -p'
+        $c.Exe | Should -Be 'claude'; $c.IsClaude | Should -BeTrue; $c.Args -join ' ' | Should -Be '-p'
+        (Resolve-RunCommand 'C:\tools\claude.cmd -p').IsClaude | Should -BeTrue
+        $o = Resolve-RunCommand 'copilot -p --allow-all-tools'
+        $o.IsClaude | Should -BeFalse; $o.Args.Count | Should -Be 2
+    }
+    It 'reads command from settings and rejects an empty one' {
+        $p = Join-Path $TestDrive 'cmd.json'
+        '{ "command": "copilot -p" }' | Set-Content $p
+        (Read-LaterSettings -Path $p).Settings.command | Should -Be 'copilot -p'
+        '{ "command": "  " }' | Set-Content $p
+        { Read-LaterSettings -Path $p } | Should -Throw "*'command'*"
     }
 }

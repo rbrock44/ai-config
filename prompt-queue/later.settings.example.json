@@ -12,5 +12,6 @@
   "skipPermissions": false,
   "maxListRows": 0,
   "maxAttempts": 3,
-  "staleHours": 4
+  "staleHours": 4,
+  "command": "claude -p"
 }

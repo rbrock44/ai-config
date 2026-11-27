@@ -4,7 +4,7 @@ Works the prompt queue headlessly when nothing else is.
 The Stop hook (claude\hooks\prompt-queue.js) only fires when an open session ends a turn, so a
 queue filled while out of tokens sits there until someone happens to be in a session. This
 script closes that gap: run it on a schedule (see -Install) and it works waiting jobs one at a
-time, each in its own `claude -p` run.
+time, each in its own run of the agent named by the 'command' setting (default `claude -p`).
 
 Per job it records the worker, a fresh Claude session id (so `later resume <id>` opens the whole
 conversation), the process id, timestamps, and writes the run's output to logs/<id>.log. If
@@ -49,7 +49,7 @@ if ($Install) {
     $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable `
         -ExecutionTimeLimit (New-TimeSpan -Hours 4) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings `
-        -Description 'Works C:\workspace\.prompt-queue with claude -p when prompts are waiting' -Force | Out-Null
+        -Description 'Works C:\workspace\.prompt-queue with the later agent command when prompts are waiting' -Force | Out-Null
     Write-Host "Scheduled $TaskName every $EveryMinutes minutes"
     return
 }
@@ -77,7 +77,9 @@ function Test-Workable {
 function Invoke-Job {
     param([hashtable]$Job)
 
-    $resume  = $Job.Meta['answer_pending'] -eq 'true' -and $Job.Meta['session']
+    # Only claude can pick a session back up; other agents get the job again with the answer added.
+    $answered = $Job.Meta['answer_pending'] -eq 'true'
+    $resume   = $answered -and $Run.IsClaude -and $Job.Meta['session']
     $session = if ($resume) { $Job.Meta['session'] } else { [guid]::NewGuid().ToString() }
     $log     = Join-Path (Join-Path $QueueDir 'logs') "$($Job.Id).log"
     $prompt  = Join-Path (Join-Path $QueueDir 'logs') "$($Job.Id).prompt.txt"
@@ -122,18 +124,39 @@ The job:
 
 $task
 "@
+        if ($answered) {
+            $instructions += @"
+
+
+You worked this job before and stopped with a question. Your earlier result:
+
+$((Split-JobBody $Job.Body)['Result'])
+
+The user's answer:
+
+$(Get-JobLastAnswer $Job)
+
+Continue from there.
+"@
+        }
     }
     [IO.File]::WriteAllText($prompt, $instructions, [Text.UTF8Encoding]::new($false))
 
     if ($resume -and (Test-Path $log)) { Add-Content -Path $log -Value "`n--- resumed $(Get-JobTimestamp) ---`n" }
     $runLog = "$log.run"
-    $claude = (Get-Command claude.cmd).Source
-    $claudeArgs = if ($resume) { @('-p', '--resume', $session) } else { @('-p', '--session-id', $session, '--name', "queue-$($Job.Id)") }
-    $claudeArgs += @('--permission-mode', $PermissionMode, '--output-format', 'json')
-    $proc = Start-Process -FilePath $claude -ArgumentList $claudeArgs -WorkingDirectory $workDir -NoNewWindow -PassThru `
+    $runArgs = @($Run.Args)
+    if ($Run.IsClaude) {
+        if ('-p' -notin $runArgs -and '--print' -notin $runArgs) { $runArgs = @('-p') + $runArgs }
+        $runArgs += if ($resume) { @('--resume', $session) } else { @('--session-id', $session, '--name', "queue-$($Job.Id)") }
+        $runArgs += @('--permission-mode', $PermissionMode, '--output-format', 'json')
+    } else {
+        $session = ''
+    }
+    $proc = Start-Process -FilePath $Run.Path -ArgumentList $runArgs -WorkingDirectory $workDir -NoNewWindow -PassThru `
         -RedirectStandardInput $prompt -RedirectStandardOutput $runLog -RedirectStandardError $errLog
 
-    $Job = Set-JobStatus -Job $Job -Status 'running' -Event "$($resume ? 'resumed' : 'started') by $Worker, session $session" -Fields @{
+    $sessionNote = if ($session) { ", session $session" } else { '' }
+    $Job = Set-JobStatus -Job $Job -Status 'running' -Event "$($resume ? 'resumed' : 'started') by $Worker ($($Run.Exe))$sessionNote" -Fields @{
         session = $session; pid = $proc.Id; started = (Get-JobTimestamp); log = $log; answer_pending = '' }
 
     $proc.WaitForExit()
@@ -199,6 +222,7 @@ Initialize-QueueDir $QueueDir
 # Abandoned jobs (process gone, or untouched for staleHours) go back to pending, or fail once
 # they have used maxAttempts.
 $config = (Read-LaterSettings -Path $Settings).Settings
+$Run = Resolve-RunCommand $config.command
 foreach ($line in Invoke-StaleReaper -QueueDir $QueueDir -MaxAttempts $config.maxAttempts -StaleHours $config.staleHours) {
     Write-RunnerLog "reaper: $line"
 }
@@ -226,10 +250,14 @@ if ($busy) { Write-RunnerLog "skip: $(@($busy).Count) job(s) in working/ touched
 if ((Test-Path $RunLock) -and ($now - (Get-Item $RunLock).LastWriteTime -lt (New-TimeSpan -Hours 4))) {
     Write-RunnerLog 'skip: runner already active'; return
 }
+# The agent has to be installed. Application finds claude.cmd / .exe, never a .ps1 shim.
+$found = Get-Command $Run.Exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $found) { Write-RunnerLog "skip: command '$($Run.Exe)' not found (setting 'command' is '$($config.command)')"; return }
+$Run.Path = $found.Source
 Set-Content -Path $RunLock -Value $PID
 
 try {
-    Write-RunnerLog "start: $Worker, permission mode $PermissionMode"
+    Write-RunnerLog "start: $Worker, command '$($config.command)', permission mode $PermissionMode"
     while ($job = Invoke-JobClaim -QueueDir $QueueDir -Worker $Worker) {
         Write-RunnerLog "job $($job.Id): picked up"
         try { $outcome = Invoke-Job $job }

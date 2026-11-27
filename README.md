@@ -287,6 +287,7 @@ and use the default. Skipped steps show in parentheses in the step trail, and th
 | `maxListRows` | `0` | Cap on repo rows shown at once. `0` fits the terminal height |
 | `maxAttempts` | `3` | Runner: how many times a job that keeps going stale is requeued before it is marked `failed`. Out-of-tokens deferrals don't count |
 | `staleHours` | `4` | Runner: a job in `working/` is stale when its runner process is gone, or (any other worker) its file hasn't changed for this many hours |
+| `command` | `claude -p` | Runner: the command line that starts your agent, e.g. `copilot -p --allow-all-tools`. The prompt goes in on stdin. For `claude`, the runner also adds a session id (so `later resume` and `later answer` pick up the same conversation), `--permission-mode`, and JSON output for cost and tokens. Any other agent gets plain-text output, and an answered job runs again from the start with the earlier result and the answer added |
 
 ---
 

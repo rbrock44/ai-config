@@ -388,6 +388,28 @@ function Get-DefaultSettings {
         maxListRows        = 0
         maxAttempts        = 3
         staleHours         = 4
+        command            = 'claude -p'
+    }
+}
+
+# Splits a command line like 'copilot -p --allow-all-tools' into words; "quoted parts" stay whole.
+function Split-CommandLine([string]$Line) {
+    @([regex]::Matches($Line, '"([^"]*)"|(\S+)') | ForEach-Object {
+        if ($_.Groups[1].Success) { $_.Groups[1].Value } else { $_.Groups[2].Value }
+    })
+}
+
+# Turns the 'command' setting into what the runner starts. Claude runs get session, resume, and
+# cost tracking on top; anything else gets the prompt on stdin and plain-text output is kept.
+# Returns @{ Exe = <name>; Args = <string[]>; IsClaude = <bool> }.
+function Resolve-RunCommand([string]$Line) {
+    $words = Split-CommandLine $Line
+    if (-not $words) { throw "Setting 'command' cannot be empty" }
+    $exe = $words[0]
+    @{
+        Exe      = $exe
+        Args     = @($words | Select-Object -Skip 1)
+        IsClaude = [IO.Path]::GetFileNameWithoutExtension($exe) -eq 'claude'
     }
 }
 
@@ -447,6 +469,10 @@ function Read-LaterSettings {
             'defaultRepo' {
                 if ($null -ne $value -and $value -isnot [string]) { throw "Setting 'defaultRepo' must be a repo folder name or 'none'" }
                 $settings[$key] = ([string]$value).Trim()
+            }
+            'command' {
+                if ($value -isnot [string] -or -not $value.Trim()) { throw "Setting 'command' must be the command line that starts your agent, e.g. 'claude -p'" }
+                $settings[$key] = $value.Trim()
             }
             'workspace' {
                 if (-not $value) { throw "Setting 'workspace' cannot be empty" }
