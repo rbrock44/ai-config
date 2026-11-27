@@ -136,6 +136,7 @@ that can read files can work the queue.
 | `pending` | `pending/` | Waiting |
 | `picked-up` | `working/` | Claimed by a worker, not started yet |
 | `running` | `working/` | Agent is working it |
+| `needs-input` | `waiting/` | Stopped on a question - `later answer <id> "..."` resumes the same session |
 | `done` | `done/` | Finished, `## Result` has the summary |
 | `failed` | `failed/` | Could not finish, `## Result` says why |
 | `cancelled` | `cancelled/` | Cancelled with `later cancel` |
@@ -153,6 +154,7 @@ later log <id> [-Follow]    # full output of a headless run; -Follow streams it 
 later resume <id>           # open the job's Claude session to read or continue the conversation
 later retry <id>            # failed / done / cancelled / stale job back to pending
 later cancel <id>           # cancel a pending or running job (stops a headless run)
+later answer <id> "text"    # answer a needs-input job; the next run resumes its session with it
 later help
 ```
 
@@ -195,8 +197,10 @@ turn and the queue sits. The scheduled runner covers that gap.
   ends with `QUEUE-STATUS: done|failed`; with no marker, exit code decides
 * Still out of tokens → the job goes back to `pending` (history says `deferred`), the runner
   stops, the next run tries again
-* Headless can't ask, so `ask` prompts are left in `pending/` for an interactive session, and
-  prompts that need an answer midway end `failed` with the question in `## Result`
+* Headless can't ask mid-run, so a job that needs an answer stops as `needs-input` with the
+  question in `## Result`. `ask` jobs investigate, then stop there before changing anything.
+  `later answer <id> "..."` sends it back to pending and the next run resumes the same Claude
+  session with the answer (`claude -p --resume`)
 * Never commits or pushes. Commits wait for you
 * Runner activity (skips, starts, outcomes) goes to `C:\workspace\.prompt-queue\runner.log`
 

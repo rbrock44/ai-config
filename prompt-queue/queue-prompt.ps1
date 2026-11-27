@@ -25,7 +25,9 @@ param(
     [string]$Result,
     # list / log
     [switch]$All,
-    [switch]$Follow
+    [switch]$Follow,
+    # answer text (and anything else positional)
+    [Parameter(Position = 2, ValueFromRemainingArguments)][string[]]$Rest
 )
 
 $ErrorActionPreference = 'Stop'
@@ -574,7 +576,7 @@ function Resolve-QueueDir {
 
 $StatusColors = @{
     'pending' = 'Gray'; 'picked-up' = 'Cyan'; 'running' = 'Cyan'; 'done' = 'Green'
-    'failed' = 'Red'; 'cancelled' = 'DarkGray'; 'stale' = 'Yellow'
+    'failed' = 'Red'; 'cancelled' = 'DarkGray'; 'stale' = 'Yellow'; 'needs-input' = 'Yellow'
 }
 
 function Get-JobAge {
@@ -593,12 +595,12 @@ function Show-JobList {
     param([string]$QueueDir, [switch]$All)
     $cutoff = (Get-Date).AddDays(-3)
     $jobs = @(Get-Jobs $QueueDir | Where-Object {
-        $All -or $_.Folder -in 'pending', 'working', 'failed' -or
+        $All -or $_.Folder -in 'pending', 'working', 'waiting', 'failed' -or
             ($_.Meta['finished'] -and [datetime]$_.Meta['finished'] -gt $cutoff)
     })
     if ($jobs.Count -eq 0) { Write-Host 'Queue is empty.' -ForegroundColor DarkGray; return 0 }
 
-    Write-Host ('{0,-34} {1,-10} {2,-5} {3,-28} {4}' -f 'ID', 'STATUS', 'AGE', 'WORKER', 'PROMPT') -ForegroundColor DarkGray
+    Write-Host ('{0,-34} {1,-12} {2,-5} {3,-28} {4}' -f 'ID', 'STATUS', 'AGE', 'WORKER', 'PROMPT') -ForegroundColor DarkGray
     foreach ($job in $jobs) {
         $status = if (Test-JobStale $job) { 'stale' } else { $job.Meta['status'] }
         $prompt = ((Split-JobBody $job.Body)['Prompt'] -split "`n")[0]
@@ -606,7 +608,7 @@ function Show-JobList {
         $worker = [string]$job.Meta['worker']
         if ($worker.Length -gt 28) { $worker = $worker.Substring(0, 25) + '...' }
         Write-Host ('{0,-34} ' -f $job.Id) -NoNewline
-        Write-Host ('{0,-10} ' -f $status) -NoNewline -ForegroundColor ($StatusColors[$status] ?? 'Gray')
+        Write-Host ('{0,-12} ' -f $status) -NoNewline -ForegroundColor ($StatusColors[$status] ?? 'Gray')
         Write-Host ('{0,-5} {1,-28} {2}' -f (Get-JobAge $job), $worker, $prompt)
     }
     if (-not $All) { Write-Host "`nfinished jobs older than 3 days hidden - later list -All" -ForegroundColor DarkGray }
@@ -637,6 +639,10 @@ function Show-Job {
         Write-Host 'Output (last 20 lines - later log for all)' -ForegroundColor Cyan
         Get-Content -LiteralPath $log -Tail 20 | ForEach-Object { Write-Host "  $_" -ForegroundColor Gray }
     }
+    if ($Job.Meta['status'] -eq 'needs-input') {
+        Write-Host ''
+        Write-Host "Waiting on you. Answer with: later answer $($Job.Id) `"...`"" -ForegroundColor Yellow
+    }
     if ($Job.Meta['session']) {
         Write-Host ''
         Write-Host "Full conversation: later resume $($Job.Id)" -ForegroundColor DarkGray
@@ -653,11 +659,12 @@ later log <id> [-Follow]    full output of a headless run. -Follow streams it wh
 later resume <id>           open the job's Claude session to see or continue the conversation
 later retry <id>            put a failed, done, cancelled, or stuck job back in pending
 later cancel <id>           cancel a pending or running job (stops a headless run)
+later answer <id> "text"    answer a needs-input job; the next run resumes its session with it
 
 For agents working the queue:
 later claim -Worker <name> [-Session <id>]       claim the oldest pending job, prints its file
 later start <id> [-Worker <name>] [-Session <id>]   mark it running
-later finish <id> -Status done|failed -Result "summary"
+later finish <id> -Status done|failed|needs-input -Result "summary"
 
 <id> can be any unique part of the id, e.g. "retro" or "131736".
 '@ | Write-Host
@@ -667,7 +674,7 @@ later finish <id> -Status done|failed -Result "summary"
 function Invoke-LaterCommand {
     param([string]$Command, [string]$Id, [string]$QueueDir)
 
-    $needsId = 'show', 'log', 'resume', 'retry', 'cancel', 'start', 'finish'
+    $needsId = 'show', 'log', 'resume', 'retry', 'cancel', 'start', 'finish', 'answer'
     if ($Command -in $needsId -and -not $Id) { throw "later $Command needs a job id. Try: later list" }
     $job = if ($Command -in $needsId) { Find-Job $QueueDir $Id } else { $null }
 
@@ -703,7 +710,7 @@ function Invoke-LaterCommand {
             return 0
         }
         'cancel' {
-            if ($job.Folder -notin 'pending', 'working') { throw "$($job.Id) is $($job.Meta['status']), nothing to cancel" }
+            if ($job.Folder -notin 'pending', 'working', 'waiting') { throw "$($job.Id) is $($job.Meta['status']), nothing to cancel" }
             if ($job.Meta['status'] -eq 'running' -and $job.Meta['pid'] -and -not (Test-JobStale $job) -and
                 $job.Meta['worker'] -like "runner:$($env:COMPUTERNAME):*") {
                 & taskkill /PID $job.Meta['pid'] /T /F | Out-Null
@@ -727,9 +734,17 @@ function Invoke-LaterCommand {
             return 0
         }
         'finish' {
-            if ($Status -notin 'done', 'failed') { throw 'later finish needs -Status done or -Status failed' }
+            if ($Status -notin 'done', 'failed', 'needs-input') { throw 'later finish needs -Status done, failed, or needs-input' }
             if ($Result) { Set-JobResult -Job $job -Text $Result }
-            [void](Set-JobStatus -Job $job -Status $Status -Fields @{ finished = (Get-JobTimestamp) })
+            $finished = if ($Status -eq 'needs-input') { '' } else { Get-JobTimestamp }
+            [void](Set-JobStatus -Job $job -Status $Status -Fields @{ finished = $finished; pid = '' })
+            return 0
+        }
+        'answer' {
+            $text = if ($Result) { $Result } else { $Rest -join ' ' }
+            if (-not $text) { throw "later answer needs the answer text: later answer $($job.Id) `"...`"" }
+            [void](Add-JobAnswer -Job $job -Text $text)
+            Write-Host "Answered $($job.Id) - back in pending, the next run resumes its session" -ForegroundColor Green
             return 0
         }
         { $_ -in 'help', '-h', '--help', '?' } { return Show-LaterHelp }

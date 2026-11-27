@@ -9,6 +9,7 @@ prompt is queued. Edit it there, not here.
 
 * `pending/` - waiting to be worked, one `.md` file per job
 * `working/` - claimed (`picked-up`) or in progress (`running`)
+* `waiting/` - stopped on a question (`needs-input`), waiting for `later answer`
 * `done/` - finished
 * `failed/` - attempted, could not finish
 * `cancelled/` - cancelled by the user
@@ -21,7 +22,7 @@ Frontmatter, then the prompt, then `## History` (every status change) and `## Re
 * `id` - the filename without `.md`
 * `repo` / `path` - folder name under the workspace (or `none`) and the directory to work in
 * `permissions` - `allow-all`, `ask`, or `read-only`
-* `status` - `pending`, `picked-up`, `running`, `done`, `failed`, `cancelled`
+* `status` - `pending`, `picked-up`, `running`, `needs-input`, `done`, `failed`, `cancelled`
 * `worker` - who has it: `session:<claude session id>`, `runner:<pc>:<pid>`, or a name you pick
 * `session` - Claude session id, so the user can `later resume <id>` to read the conversation
 * `pid`, `attempts`, `created`, `picked_up`, `started`, `finished`, `log`
@@ -49,5 +50,7 @@ pwsh -NoProfile -File {{LATER}}
    * `read-only` - investigate and report only, change nothing
 5. Finish it:
    `later finish <id> -Status done -Result "what changed, files touched, tests run, suggested commit message"`
-   Blocked? `-Status failed` with what is blocking in `-Result`. Then claim the next job
+   Need an answer or approval and the user isn't here? `-Status needs-input` with the question
+   in `-Result`; the user replies with `later answer <id> "..."` and the job resumes in your
+   session. Blocked for good? `-Status failed` with what is blocking. Then claim the next job
 6. Normal git rules still apply - queued prompts never grant approval to commit or push

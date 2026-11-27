@@ -6,6 +6,7 @@ the claim - a move only succeeds once, so two workers can never take the same jo
 
   pending/    status: pending
   working/    status: picked-up (claimed) or running (agent started)
+  waiting/    status: needs-input (stopped on a question - `later answer` resumes it)
   done/       status: done
   failed/     status: failed
   cancelled/  status: cancelled
@@ -17,14 +18,15 @@ Frontmatter holds who has it and when; a `## History` section records every chan
 $JobStatusFolder = [ordered]@{
     'pending'   = 'pending'
     'picked-up' = 'working'
-    'running'   = 'working'
-    'done'      = 'done'
-    'failed'    = 'failed'
-    'cancelled' = 'cancelled'
+    'running'     = 'working'
+    'needs-input' = 'waiting'
+    'done'        = 'done'
+    'failed'      = 'failed'
+    'cancelled'   = 'cancelled'
 }
-$JobFolders = @('pending', 'working', 'done', 'failed', 'cancelled')
+$JobFolders = @('pending', 'working', 'waiting', 'done', 'failed', 'cancelled')
 $JobFields  = @('id', 'created', 'repo', 'path', 'permissions', 'status', 'worker', 'session', 'pid',
-                'attempts', 'picked_up', 'started', 'finished', 'log')
+                'attempts', 'answer_pending', 'picked_up', 'started', 'finished', 'log')
 
 function Get-JobTimestamp { (Get-Date).ToString('yyyy-MM-ddTHH:mm:ss') }
 
@@ -114,6 +116,28 @@ function Set-JobResult {
     $Job.Body = Join-JobBody $sections
 }
 
+# Records an answer to a needs-input job and sends it back to pending. The runner resumes the
+# job's Claude session with the answer instead of starting fresh.
+function Add-JobAnswer {
+    param([Parameter(Mandatory)][hashtable]$Job, [Parameter(Mandatory)][string]$Text)
+    if ($Job.Meta['status'] -ne 'needs-input') { throw "$($Job.Id) is $($Job.Meta['status']), not needs-input" }
+    $sections = Split-JobBody $Job.Body
+    $entry = "**$(Get-JobTimestamp)**`n`n$($Text.Trim())"
+    $sections['Answers'] = if ($sections.Contains('Answers') -and $sections['Answers']) { "$($sections['Answers'])`n`n$entry" } else { $entry }
+    $Job.Body = Join-JobBody $sections
+    Set-JobStatus -Job $Job -Status 'pending' -Event 'answered, back to pending' -Fields @{
+        answer_pending = 'true'; worker = ''; pid = ''; picked_up = ''; started = ''; finished = '' }
+}
+
+# The most recent answer text, or $null.
+function Get-JobLastAnswer {
+    param([Parameter(Mandatory)][hashtable]$Job)
+    $answers = (Split-JobBody $Job.Body)['Answers']
+    if (-not $answers) { return $null }
+    $parts = [regex]::Split($answers, '(?m)^\*\*\d{4}-\d{2}-\d{2}T[\d:]+\*\*\s*$')
+    ($parts | Where-Object { $_.Trim() } | Select-Object -Last 1).Trim()
+}
+
 function Get-Jobs {
     param([Parameter(Mandatory)][string]$QueueDir, [string[]]$Folders = $JobFolders)
     $jobs = foreach ($folder in $Folders) {
@@ -172,9 +196,12 @@ function Invoke-JobClaim {
     foreach ($job in Get-Jobs $QueueDir -Folders 'pending') {
         if ($SkipAsk -and $job.Meta['permissions'] -eq 'ask') { continue }
         $attempts = [int]($job.Meta['attempts'] ?? 0) + 1
+        # An answered job keeps its session so the conversation continues where it stopped.
+        $keepSession = $job.Meta['answer_pending'] -eq 'true' -and $job.Meta['session']
+        $sessionValue = if ($keepSession) { $job.Meta['session'] } else { $Session }
         try {
             return Set-JobStatus -Job $job -Status 'picked-up' -Event "picked-up by $Worker (attempt $attempts)" -Fields @{
-                worker = $Worker; session = $Session; pid = ''; attempts = $attempts
+                worker = $Worker; session = $sessionValue; pid = ''; attempts = $attempts
                 picked_up = (Get-JobTimestamp); started = ''; finished = ''
             }
         }

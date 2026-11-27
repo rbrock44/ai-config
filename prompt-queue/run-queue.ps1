@@ -10,7 +10,8 @@ Per job it records the worker, a fresh Claude session id (so `later resume <id>`
 conversation), the process id, timestamps, and writes the run's output to logs/<id>.log. If
 tokens are still out, the job goes back to pending and the next scheduled run tries again.
 
-Headless sessions cannot ask, so `ask` jobs are left in pending for an interactive session.
+A job that needs an answer (any `ask` job before it changes anything, or any job that hits a
+question) stops as needs-input; `later answer <id> "..."` resumes the same session next run.
 Runner activity (not job output) goes to <queue>\runner.log.
 
   .\run-queue.ps1             # run once now
@@ -64,65 +65,86 @@ function Write-RunnerLog([string]$Message) {
 }
 
 function Test-Workable {
-    @(Get-ChildItem $PendingDir -Filter '*.md' -ErrorAction SilentlyContinue |
-        Where-Object { (Read-Job $_.FullName).Meta['permissions'] -ne 'ask' }).Count -gt 0
+    @(Get-ChildItem $PendingDir -Filter '*.md' -ErrorAction SilentlyContinue).Count -gt 0
 }
 
 # Runs one claimed job to completion. Returns 'done', 'failed', or 'deferred' (out of tokens).
 function Invoke-Job {
     param([hashtable]$Job)
 
-    $session = [guid]::NewGuid().ToString()
+    $resume  = $Job.Meta['answer_pending'] -eq 'true' -and $Job.Meta['session']
+    $session = if ($resume) { $Job.Meta['session'] } else { [guid]::NewGuid().ToString() }
     $log     = Join-Path (Join-Path $QueueDir 'logs') "$($Job.Id).log"
     $prompt  = Join-Path (Join-Path $QueueDir 'logs') "$($Job.Id).prompt.txt"
     $errLog  = "$log.err"
     $workDir = if ($Job.Meta['path'] -and (Test-Path -LiteralPath $Job.Meta['path'])) { $Job.Meta['path'] } else { $Workspace }
 
-    $task = (Split-JobBody $Job.Body)['Prompt']
-    $permissionNote = switch ($Job.Meta['permissions']) {
-        'read-only' { 'Permissions: read-only. Investigate and report only; change nothing.' }
-        default     { 'Permissions: allow-all. Act without asking.' }
-    }
-    $instructions = @"
-You are working one queued job headlessly from a scheduler; nobody can answer questions.
+    $finishRules = @"
+End your final message with a short summary of what you did (files touched, tests run, suggested
+lowercase one-line commit message if anything changed), then a last line that is exactly one of
+QUEUE-STATUS: done
+QUEUE-STATUS: failed
+QUEUE-STATUS: needs-input
+Use needs-input when you need an answer or approval to go on: put the question, and exactly what
+you would do for each likely answer, in the summary. The user answers and this session resumes.
+"@
+
+    if ($resume) {
+        $instructions = @"
+The user answered your question on this queued job:
+
+$(Get-JobLastAnswer $Job)
+
+Continue the job with that answer. Same rules as before: never commit or push, do not edit or
+move the queue file.
+$finishRules
+"@
+    } else {
+        $task = (Split-JobBody $Job.Body)['Prompt']
+        $permissionNote = switch ($Job.Meta['permissions']) {
+            'read-only' { 'Permissions: read-only. Investigate and report only; change nothing.' }
+            'ask'       { 'Permissions: ask. Investigate freely, but before any edit, any command that changes something, or anything outward-facing, stop and ask with needs-input - say exactly what you plan to do.' }
+            default     { 'Permissions: allow-all. Act without asking.' }
+        }
+        $instructions = @"
+You are working one queued job headlessly from a scheduler; nobody can answer mid-run.
 Work in $workDir and follow that repo's own instructions file. $permissionNote
 Never commit or push - commits wait for the user's approval. Do not edit or move the queue file;
 the runner records the result.
-If you need an answer or approval to continue, do what you can, then explain what is needed.
-End your final message with a short summary of what you did (files touched, tests run, suggested
-lowercase one-line commit message if anything changed), then a last line that is exactly
-QUEUE-STATUS: done   or   QUEUE-STATUS: failed
+$finishRules
 
 The job:
 
 $task
 "@
+    }
     [IO.File]::WriteAllText($prompt, $instructions, [Text.UTF8Encoding]::new($false))
 
+    if ($resume -and (Test-Path $log)) { Add-Content -Path $log -Value "`n--- resumed $(Get-JobTimestamp) ---`n" }
+    $runLog = "$log.run"
     $claude = (Get-Command claude.cmd).Source
-    $claudeArgs = @('-p', '--session-id', $session, '--permission-mode', $PermissionMode, '--name', "queue-$($Job.Id)")
+    $claudeArgs = if ($resume) { @('-p', '--resume', $session) } else { @('-p', '--session-id', $session, '--name', "queue-$($Job.Id)") }
+    $claudeArgs += @('--permission-mode', $PermissionMode)
     $proc = Start-Process -FilePath $claude -ArgumentList $claudeArgs -WorkingDirectory $workDir -NoNewWindow -PassThru `
-        -RedirectStandardInput $prompt -RedirectStandardOutput $log -RedirectStandardError $errLog
+        -RedirectStandardInput $prompt -RedirectStandardOutput $runLog -RedirectStandardError $errLog
 
-    $Job = Set-JobStatus -Job $Job -Status 'running' -Event "started by $Worker, session $session" -Fields @{
-        session = $session; pid = $proc.Id; started = (Get-JobTimestamp); log = $log }
+    $Job = Set-JobStatus -Job $Job -Status 'running' -Event "$($resume ? 'resumed' : 'started') by $Worker, session $session" -Fields @{
+        session = $session; pid = $proc.Id; started = (Get-JobTimestamp); log = $log; answer_pending = '' }
 
     $proc.WaitForExit()
     $code = $proc.ExitCode
 
-    # Fold stderr into the log so `later log` shows everything.
-    if ((Test-Path $errLog) -and (Get-Item $errLog).Length -gt 0) {
-        Add-Content -Path $log -Value "`n--- stderr ---`n$(Get-Content $errLog -Raw)"
-    }
-    Remove-Item $errLog, $prompt -Force -ErrorAction SilentlyContinue
-    $output = if (Test-Path $log) { Get-Content $log -Raw } else { '' }
-    $output = "$output"
+    # This run's output, plus stderr, appended to the job's log so `later log` shows every run.
+    $output = if (Test-Path $runLog) { "$(Get-Content $runLog -Raw)" } else { '' }
+    if ((Test-Path $errLog) -and (Get-Item $errLog).Length -gt 0) { $output += "`n--- stderr ---`n$(Get-Content $errLog -Raw)" }
+    Add-Content -Path $log -Value $output
+    Remove-Item $errLog, $prompt, $runLog -Force -ErrorAction SilentlyContinue
 
     # The job may have been cancelled while it ran.
     $current = Find-Job $QueueDir $Job.Id
     if ($current.Meta['status'] -eq 'cancelled') { return 'cancelled' }
 
-    $marker = [regex]::Match($output, '(?m)^\s*QUEUE-STATUS:\s*(done|failed)\s*$')
+    $marker = [regex]::Match($output, '(?m)^\s*QUEUE-STATUS:\s*(done|failed|needs-input)\s*$')
     if (-not $marker.Success -and $output -match $LimitText) {
         [void](Set-JobStatus -Job $current -Status 'pending' -Event "deferred: out of tokens (exit $code), will retry" -Fields @{
             worker = ''; pid = ''; started = ''; picked_up = '' })
@@ -134,7 +156,9 @@ $task
     if (-not $summary) { $summary = "(no output, exit $code)" }
     if ($summary.Length -gt 4000) { $summary = $summary.Substring($summary.Length - 4000) + "`n`n(trimmed - full output: later log $($Job.Id))" }
     Set-JobResult -Job $current -Text $summary
-    [void](Set-JobStatus -Job $current -Status $status -Event "$status (exit $code)" -Fields @{ finished = (Get-JobTimestamp); pid = '' })
+    $eventText = if ($status -eq 'needs-input') { "needs-input (exit $code) - answer with: later answer $($Job.Id) `"...`"" } else { "$status (exit $code)" }
+    $finished = if ($status -eq 'needs-input') { '' } else { Get-JobTimestamp }
+    [void](Set-JobStatus -Job $current -Status $status -Event $eventText -Fields @{ finished = $finished; pid = '' })
     $status
 }
 
@@ -163,7 +187,7 @@ Set-Content -Path $RunLock -Value $PID
 
 try {
     Write-RunnerLog "start: $Worker, permission mode $PermissionMode"
-    while ($job = Invoke-JobClaim -QueueDir $QueueDir -Worker $Worker -SkipAsk) {
+    while ($job = Invoke-JobClaim -QueueDir $QueueDir -Worker $Worker) {
         Write-RunnerLog "job $($job.Id): picked up"
         try { $outcome = Invoke-Job $job }
         catch {
