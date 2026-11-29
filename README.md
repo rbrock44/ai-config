@@ -8,11 +8,6 @@
 
 - [What's My Purpose?](#whats-my-purpose)
 - [How to Use](#how-to-use)
-  - [Working Preferences](#working-preferences)
-  - [Claude Code](#claude-code)
-  - [Copilot](#copilot)
-  - [Shared](#shared)
-  - [Prompt Queue](#prompt-queue)
 - [Technologies](#technologies)
 - [Getting Started (Local Setup)](#getting-started-local-setup)
   - [setup.sh](#setupsh)
@@ -30,8 +25,6 @@ It is scoped to AI tooling
 
 ## How to Use
 
----
-
 ### Working Preferences
 
 The cross-repo rules: no AI attribution, commit message style, git safety, branch and CI
@@ -44,8 +37,6 @@ conventions. Written twice, once per tool, because neither tool reads the other'
 
 Only cross-repo preferences go in them. Per-repo architecture, commands, and code style
 belong in that repo's own `.github/copilot-instructions.md`.
-
----
 
 ### Claude Code
 
@@ -80,8 +71,6 @@ Target: `~/.claude/` (`C:\Users\<user>\.claude` on Windows)
 
 Credentials (`.credentials.json`), history, caches, session state, and telemetry are deliberately **not** captured, see `.gitignore`.
 
----
-
 ### Copilot
 
 Copilot has no true global instructions file, so `copilot/copilot-instructions.md` gets
@@ -95,13 +84,9 @@ applied one of two ways:
 
 See `copilot/README.md` for both, including the exact settings snippet.
 
----
-
 ### Shared
 
 Tool-agnostic prompt material, `CLAUDE.md` templates and prompt snippets that get copied into individual project repos rather than into a global config directory.
-
----
 
 ### Prompt Queue
 
@@ -307,8 +292,6 @@ and use the default. Skipped steps show in parentheses in the step trail, and th
 * Run `./setup.sh`
 * Restart Claude Code
 
----
-
 ### setup.sh
 
 Sets up **both tools**. Safe to run repeatedly — it is the update path as well as the install
@@ -363,5 +346,3 @@ still need the per-repo `.github/copilot-instructions.md`. See `copilot/README.m
 
 Found a typo or a small, obvious fix? Open a PR directly.
 Want to change behavior or add something bigger? Open an issue first so we can talk it through before you put in the work.
-
----

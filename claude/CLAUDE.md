@@ -97,9 +97,18 @@ deploy is broken.
 ## 📁 Repo conventions
 
 - Repo, folder, and file names are kebab-case
-- READMEs follow a set format: title, one-line blockquote purpose, emoji section headings,
-  and a Table of Contents linking `What's My Purpose?` / `How to Use` / `Technologies` /
-  `Getting Started (Local Setup)`. 25 of 29 READMEs use it — match it when adding one
+- READMEs follow a set format. Match it when adding or editing one:
+  - `# Spaced Title Case` title, a one-line blockquote purpose, then `[Live - <Site>](url)`
+    (`Retired - ` for retired sites) when there is a site
+  - At most one screenshot at the top; any others go in `How to Use`
+  - No emoji anywhere, headings included
+  - H2 order: `What's My Purpose?` / `How to Use` / repo-specific sections / `Technologies` /
+    `Getting Started (Local Setup)` / `How to Contribute` (public repos only)
+  - `Table of Contents` lists every H2, plus the Getting Started subsections:
+    `Run Locally` / `Test` / `GitHub Actions` / `Build` / `Deploy`, as they apply
+  - Technologies are ``- Label: `Name <major>` `` lines (Framework, Language, UI, Styles, Testing,
+    Runtime, Deployment); versions are majors, checked against the repo, never guessed
+  - `---` only before each H2, not between subsections
 - Repo instructions live in `.github/copilot-instructions.md` as the single source of truth.
   That repo's `CLAUDE.md` is a short pointer to it, not a second copy
 - Sites are GitHub Pages on `ryan-brock.com` subdomains, with the subdomain set via `CNAME`
